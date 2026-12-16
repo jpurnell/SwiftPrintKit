@@ -18,15 +18,409 @@ public struct PaginationOptions: Sendable, Hashable {
         self.pageLimit = pageLimit
         self.blockSpacing = blockSpacing
     }
+
+    /// The smallest uniform scale for content of the given nominal type size: `minimumTypeSize / nominal`, never above 1.
+    ///
+    /// - Parameter nominal: The content's type size at scale 1; it must be finite and positive.
+    /// - Throws: ``PrintError/invalidOptions(_:)`` when it is not.
+    func floorScale(nominal: Double) throws -> Double {
+        guard nominal.isFinite, nominal > 0 else {
+            throw PrintError.invalidOptions("a nominal type size must be finite and positive")
+        }
+        return min(1, minimumTypeSize / nominal)
+    }
+
+    func validate() throws {
+        guard nominalTypeSize.isFinite, nominalTypeSize > 0 else {
+            throw PrintError.invalidOptions("nominalTypeSize must be finite and positive")
+        }
+        guard minimumTypeSize.isFinite, minimumTypeSize > 0 else {
+            throw PrintError.invalidOptions("minimumTypeSize must be finite and positive")
+        }
+        guard pageLimit >= 1 else { throw PrintError.invalidOptions("pageLimit must be at least 1") }
+        guard blockSpacing.isFinite, blockSpacing >= 0 else {
+            throw PrintError.invalidOptions("blockSpacing must be finite and not negative")
+        }
+    }
 }
 
 /// Lays a document out on pages: reflow, then scale within a legibility floor, then paginate.
+///
+/// The three steps, in this order, for each block:
+/// 1. **Reflow.** A table drops its lowest-priority columns until it fits the content width. Dropped columns are reported.
+/// 2. **Scale.** A block still too wide, or an unsplittable block still too tall, is scaled uniformly: never above 1, never
+///    below the floor (``PaginationOptions/minimumTypeSize`` over the block's nominal type size).
+/// 3. **Paginate.** A block that is too long flows: tables split only between rows, with the header repeated; prose between
+///    paragraphs; key-value lists between pairs; a fixed page along its declared segments.
+///
+/// Nothing is truncated or dropped silently. What cannot be done throws a ``PrintError``; what was done is in the
+/// ``PrintReport``. A heading is never the last thing on a page.
+///
+/// ```swift
+/// let note = PrintCallout(id: "note", text: "Quarterly figures.")
+/// let document = PrintDocument(
+///     title: "Report", sections: [PrintSection(id: "s", title: "Summary", blocks: [.callout(note)])])
+/// let paginator = Paginator(measuring: FixedPrintMeasuring())
+/// let plan = try paginator.paginate(document, on: PaperSize.a4.landscape())
+/// print(plan.report.pageCount)
+/// ```
 public struct Paginator: Sendable {
+    private let measuring: any PrintMeasuring
+    private let options: PaginationOptions
+
     /// Creates a paginator.
-    public init(measuring: any PrintMeasuring, options: PaginationOptions = PaginationOptions()) {}
+    ///
+    /// - Parameters:
+    ///   - measuring: Measures blocks. The renderer supplies the real one; tests use ``FixedPrintMeasuring``.
+    ///   - options: The floor, the ceiling and the spacing.
+    public init(measuring: any PrintMeasuring, options: PaginationOptions = PaginationOptions()) {
+        self.measuring = measuring
+        self.options = options
+    }
 
     /// Plans the pages for a document.
+    ///
+    /// - Parameters:
+    ///   - document: What to print.
+    ///   - paper: The paper, orientation and margins. The layout follows its ``PaperSize/contentWidth``.
+    /// - Returns: The pages and a report of the scale, dropped columns and splits.
+    /// - Throws: ``PrintError``.
     public func paginate(_ document: PrintDocument, on paper: PaperSize) throws -> PrintPlan {
-        throw PrintError.emptyDocument
+        try options.validate()
+        guard paper.isUsable else {
+            throw PrintError.invalidPaper("\(paper.name) leaves no content area (\(paper.contentWidth) x \(paper.contentHeight) pt)")
+        }
+        let planned = try plan(document, paper: paper)
+        guard !planned.isEmpty else { throw PrintError.emptyDocument }
+        var layout = PageLayout(contentHeight: paper.contentHeight, spacing: options.blockSpacing, limit: options.pageLimit)
+        try place(planned, into: &layout)
+        let pages = layout.finish()
+        return PrintPlan(pages: pages, report: report(planned, pages: pages, paper: paper))
+    }
+}
+
+// MARK: - Planning: reflow and scale, per block
+
+/// A block after reflow and scale: its heights are final (scale applied) and it is ready to be placed.
+struct PlannedBlock {
+    var sectionIndex: Int
+    var blockIndex: Int?
+    var id: String
+    var kind: String
+    var scale: Double
+    var visibleColumns: [Int]
+    var droppedColumns: [String]
+    /// The height of the repeated header, or 0 when the block has none.
+    var header: Double
+    var hasHeader: Bool
+    /// The scaled height of each element.
+    var elements: [Double]
+    var startsNewPage: Bool
+
+    var isHeading: Bool { kind == "heading" }
+    /// The smallest slice that may be placed: the header and the first element.
+    var minimumChunk: Double { header + (elements.first ?? 0) }
+    var isEmpty: Bool { elements.isEmpty && !hasHeader }
+}
+
+extension Paginator {
+    private func plan(_ document: PrintDocument, paper: PaperSize) throws -> [PlannedBlock] {
+        var result: [PlannedBlock] = []
+        for (sectionIndex, section) in document.sections.enumerated() {
+            var first = section.startsNewPage
+            if !section.title.isEmpty {
+                let heading = PrintBlock.heading(PrintHeading(id: "\(section.id)#title", text: section.title, level: 1))
+                var planned = try planBlock(heading, paper: paper, sectionIndex: sectionIndex, blockIndex: nil)
+                planned.startsNewPage = first
+                first = false
+                result.append(planned)
+            }
+            for (blockIndex, block) in section.blocks.enumerated() {
+                var planned = try planBlock(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
+                planned.startsNewPage = first && !planned.isEmpty
+                if planned.startsNewPage { first = false }
+                result.append(planned)
+            }
+        }
+        return result
+    }
+
+    private func planBlock(_ block: PrintBlock, paper: PaperSize, sectionIndex: Int, blockIndex: Int?) throws -> PlannedBlock {
+        let label = "\(block.kind) '\(block.id)'"
+        let base = PlannedBlock(
+            sectionIndex: sectionIndex, blockIndex: blockIndex, id: block.id, kind: block.kind, scale: 1, visibleColumns: [],
+            droppedColumns: [], header: 0, hasHeader: false, elements: [], startsNewPage: false)
+        switch block {
+        case .table(let table):
+            return try planTable(table, base: base, paper: paper, label: label)
+        case .heading, .callout:
+            return try planUnit(block, base: base, paper: paper, label: label, nominal: options.nominalTypeSize)
+        case .paragraphs(let value):
+            return try planFlow(block, count: value.paragraphs.count, base: base, paper: paper, label: label)
+        case .keyValues(let value):
+            return try planFlow(block, count: value.pairs.count, base: base, paper: paper, label: label)
+        case .fixedPage(let page):
+            return try planFixedPage(page, block: block, base: base, paper: paper, label: label)
+        }
+    }
+
+    /// The scale that fits a width into the content width, never above 1.
+    private func widthRatio(_ width: Double, in available: Double) -> Double {
+        guard width > available, width > 0 else { return 1 }
+        return available / width
+    }
+
+    /// The scale that fits a height into the content height, never above 1.
+    private func heightRatio(_ height: Double, in available: Double) -> Double {
+        guard height > available, height > 0 else { return 1 }
+        return available / height
+    }
+
+    private func planTable(_ table: PrintTable, base: PlannedBlock, paper: PaperSize, label: String) throws -> PlannedBlock {
+        guard !table.columns.isEmpty else { throw PrintError.malformedTable(block: table.id, row: 0) }
+        for (index, row) in table.rows.enumerated() where row.count != table.columns.count {
+            throw PrintError.malformedTable(block: table.id, row: index)
+        }
+        // 1. Reflow: drop the lowest-priority droppable column until the table fits the width.
+        var visible = Array(table.columns.indices)
+        var dropped: [String] = []
+        var reduced = Self.reduce(table, to: visible)
+        var size = measuring.measure(.table(reduced), part: .whole, width: paper.contentWidth)
+        while size.width > paper.contentWidth, let victim = Self.nextDrop(in: visible, of: table) {
+            visible.removeAll { $0 == victim }
+            dropped.append(table.columns[victim].title)
+            reduced = Self.reduce(table, to: visible)
+            size = measuring.measure(.table(reduced), part: .whole, width: paper.contentWidth)
+        }
+        // 2. Scale: only what reflow could not solve. A table never scales to fit a page's *length*; that is what splitting
+        // is for. A row taller than a page is the exception, since a row cannot be split.
+        let headerHeight = measuring.measure(.table(reduced), part: .header, width: paper.contentWidth).height
+        let rowHeights = reduced.rows.indices.map {
+            measuring.measure(.table(reduced), part: .element($0), width: paper.contentWidth).height
+        }
+        let tallest = headerHeight + (rowHeights.max() ?? 0)
+        let scale = min(1, widthRatio(size.width, in: paper.contentWidth), heightRatio(tallest, in: paper.contentHeight))
+        let floor = try options.floorScale(nominal: options.nominalTypeSize)
+        guard scale >= floor - Self.epsilon else {
+            throw PrintError.cannotFit(block: label, minimumScale: scale)
+        }
+        var planned = base
+        planned.scale = scale
+        planned.visibleColumns = visible
+        planned.droppedColumns = dropped
+        planned.header = headerHeight * scale
+        planned.hasHeader = true
+        planned.elements = rowHeights.map { $0 * scale }
+        return planned
+    }
+
+    static func reduce(_ table: PrintTable, to visible: [Int]) -> PrintTable {
+        PrintTable(
+            id: table.id, columns: visible.map { table.columns[$0] },
+            rows: table.rows.map { row in visible.map { row[$0] } })
+    }
+
+    /// The droppable visible column with the lowest priority; the rightmost among equals. `nil` when only required columns
+    /// remain.
+    static func nextDrop(in visible: [Int], of table: PrintTable) -> Int? {
+        var best: Int?
+        for index in visible where table.columns[index].priority != .required {
+            guard let current = best else {
+                best = index
+                continue
+            }
+            if table.columns[index].priority <= table.columns[current].priority { best = index }
+        }
+        return best
+    }
+
+    /// A block that is never split: scale it uniformly to fit the page, within the floor.
+    private func planUnit(
+        _ block: PrintBlock, base: PlannedBlock, paper: PaperSize, label: String, nominal: Double
+    ) throws -> PlannedBlock {
+        let size = measuring.measure(block, part: .whole, width: paper.contentWidth)
+        let scale = min(1, widthRatio(size.width, in: paper.contentWidth), heightRatio(size.height, in: paper.contentHeight))
+        let floor = try options.floorScale(nominal: nominal)
+        guard scale >= floor - Self.epsilon else {
+            throw PrintError.cannotFit(block: label, minimumScale: scale)
+        }
+        var planned = base
+        planned.scale = scale
+        planned.elements = [size.height * scale]
+        return planned
+    }
+
+    /// Prose or key-value pairs: elements flow between pages; one element taller than a page scales within the floor.
+    private func planFlow(_ block: PrintBlock, count: Int, base: PlannedBlock, paper: PaperSize, label: String) throws -> PlannedBlock {
+        guard count > 0 else { return base }
+        let whole = measuring.measure(block, part: .whole, width: paper.contentWidth)
+        let heights = (0..<count).map { measuring.measure(block, part: .element($0), width: paper.contentWidth).height }
+        let scale = min(1, widthRatio(whole.width, in: paper.contentWidth), heightRatio(heights.max() ?? 0, in: paper.contentHeight))
+        let floor = try options.floorScale(nominal: options.nominalTypeSize)
+        guard scale >= floor - Self.epsilon else {
+            throw PrintError.cannotFit(block: label, minimumScale: scale)
+        }
+        var planned = base
+        planned.scale = scale
+        planned.elements = heights.map { $0 * scale }
+        return planned
+    }
+
+    private func planFixedPage(
+        _ page: PrintFixedPage, block: PrintBlock, base: PlannedBlock, paper: PaperSize, label: String
+    ) throws -> PlannedBlock {
+        let nominal = page.nominalTypeSize ?? options.nominalTypeSize
+        let floor = try options.floorScale(nominal: nominal)
+        let whole = measuring.measure(block, part: .whole, width: paper.contentWidth)
+        let wholeScale = min(1, widthRatio(whole.width, in: paper.contentWidth), heightRatio(whole.height, in: paper.contentHeight))
+        switch page.split {
+        case .never:
+            guard wholeScale >= floor - Self.epsilon else { throw PrintError.cannotFit(block: label, minimumScale: wholeScale) }
+            var planned = base
+            planned.scale = wholeScale
+            planned.elements = [whole.height * wholeScale]
+            return planned
+        case .segments(let count):
+            guard count > 0 else { throw PrintError.invalidSplit(block: page.id) }
+            if wholeScale >= floor - Self.epsilon {
+                var planned = base
+                planned.scale = wholeScale
+                planned.elements = [whole.height * wholeScale]
+                return planned
+            }
+            // Too big to scale to one page within the floor: flow it along its segments, at the width scale.
+            let scale = min(1, widthRatio(whole.width, in: paper.contentWidth))
+            let heights = (0..<count).map { measuring.measure(block, part: .element($0), width: paper.contentWidth).height }
+            let needed = min(scale, heightRatio(heights.max() ?? 0, in: paper.contentHeight))
+            guard needed >= floor - Self.epsilon else { throw PrintError.cannotFit(block: label, minimumScale: needed) }
+            var planned = base
+            planned.scale = scale
+            planned.elements = heights.map { $0 * scale }
+            return planned
+        }
+    }
+
+    /// Tolerance for comparing scales and heights computed by division.
+    static let epsilon = 1e-9
+}
+
+// MARK: - Placement: paginate
+
+/// The pages being built.
+struct PageLayout {
+    let contentHeight: Double
+    let spacing: Double
+    let limit: Int
+    private(set) var pages: [PrintPage] = []
+    private var current: [PrintPlacement] = []
+    private var used: Double = 0
+
+    init(contentHeight: Double, spacing: Double, limit: Int) {
+        self.contentHeight = contentHeight
+        self.spacing = spacing
+        self.limit = limit
+    }
+
+    var isEmpty: Bool { current.isEmpty }
+
+    /// The height a new placement could occupy on the current page, spacing included.
+    var available: Double { current.isEmpty ? contentHeight : contentHeight - used - spacing }
+
+    /// Closes the current page, if it has anything on it.
+    mutating func newPage() {
+        guard !current.isEmpty else { return }
+        pages.append(PrintPage(number: pages.count + 1, placements: current, usedHeight: used))
+        current = []
+        used = 0
+    }
+
+    /// Adds a placement to the current page, opening it (and enforcing the ceiling) if it is the first.
+    mutating func add(_ placement: PrintPlacement) throws {
+        if current.isEmpty, pages.count >= limit { throw PrintError.tooManyPages(limit: limit) }
+        var placed = placement
+        placed.y = current.isEmpty ? 0 : used + spacing
+        used = placed.y + placed.height
+        current.append(placed)
+    }
+
+    mutating func finish() -> [PrintPage] {
+        newPage()
+        return pages
+    }
+}
+
+extension Paginator {
+    private func place(_ planned: [PlannedBlock], into layout: inout PageLayout) throws {
+        for (index, block) in planned.enumerated() {
+            if block.isEmpty { continue }
+            if block.startsNewPage { layout.newPage() }
+            if block.isHeading { try keepHeadingWithNext(at: index, of: planned, layout: &layout) }
+            try placeFlow(block, into: &layout)
+        }
+    }
+
+    /// Makes room for a run of headings and the first piece of whatever follows them, or starts a fresh page.
+    private func keepHeadingWithNext(at index: Int, of planned: [PlannedBlock], layout: inout PageLayout) throws {
+        var need = 0.0
+        var cursor = index
+        // The run of headings starting here, then the first non-empty block after them.
+        while cursor < planned.count, planned[cursor].isHeading || planned[cursor].isEmpty {
+            if !planned[cursor].isEmpty { need += (need > 0 ? layout.spacing : 0) + planned[cursor].minimumChunk }
+            cursor += 1
+        }
+        if cursor < planned.count, !planned[cursor].startsNewPage { need += layout.spacing + planned[cursor].minimumChunk }
+        if need > layout.contentHeight + Self.epsilon {
+            let required = layout.contentHeight / need
+            throw PrintError.cannotFit(block: "heading '\(planned[index].id)' with the block after it", minimumScale: required)
+        }
+        if need > layout.available + Self.epsilon { layout.newPage() }
+    }
+
+    /// Places one block, slice by slice, starting a new page whenever nothing more fits.
+    private func placeFlow(_ block: PlannedBlock, into layout: inout PageLayout) throws {
+        var next = 0
+        var continuation = false
+        repeat {
+            let available = layout.available
+            var height = block.header
+            var count = 0
+            while next + count < block.elements.count, height + block.elements[next + count] <= available + Self.epsilon {
+                height += block.elements[next + count]
+                count += 1
+            }
+            let headerOnly = block.elements.isEmpty && block.hasHeader && block.header <= available + Self.epsilon
+            if count == 0, !headerOnly, !block.elements.isEmpty {
+                guard !layout.isEmpty else {
+                    throw PrintError.cannotFit(block: "\(block.kind) '\(block.id)'", minimumScale: layout.contentHeight / max(block.minimumChunk, Self.epsilon))
+                }
+                layout.newPage()
+                continue
+            }
+            if block.elements.isEmpty, !headerOnly {
+                // A table with no rows whose header does not fit in the rest of this page.
+                guard !layout.isEmpty else {
+                    throw PrintError.cannotFit(block: "\(block.kind) '\(block.id)'", minimumScale: layout.contentHeight / max(block.header, Self.epsilon))
+                }
+                layout.newPage()
+                continue
+            }
+            try layout.add(PrintPlacement(
+                sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
+                elements: next..<(next + count), includesHeader: block.hasHeader, isContinuation: continuation,
+                scale: block.scale, visibleColumns: block.visibleColumns, y: 0, height: height))
+            next += count
+            continuation = true
+        } while next < block.elements.count
+    }
+
+    fileprivate func report(_ planned: [PlannedBlock], pages: [PrintPage], paper: PaperSize) -> PrintReport {
+        let blocks = planned.map { block -> BlockReport in
+            let numbers = pages.filter { page in
+                page.placements.contains { $0.sectionIndex == block.sectionIndex && $0.blockIndex == block.blockIndex }
+            }.map(\.number)
+            return BlockReport(
+                blockID: block.id, kind: block.kind, scale: block.scale, droppedColumns: block.droppedColumns, pages: numbers)
+        }
+        return PrintReport(paper: paper, pageCount: pages.count, blocks: blocks)
     }
 }

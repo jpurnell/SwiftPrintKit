@@ -116,8 +116,10 @@ public struct FixedPrintMeasuring: PrintMeasuring {
     }
 
     private func textHeight(_ text: String, width: Double) -> Double {
-        guard characterWidth > 0, width > 0 else { return lineHeight }
-        let perLine = max(1, Int((width / characterWidth).rounded(.down)))
+        guard characterWidth > 0, width.isFinite, width > 0,
+              let fitting = Int(exactly: (width / characterWidth).rounded(.down))
+        else { return lineHeight }
+        let perLine = max(1, fitting)
         let lines = max(1, (text.count + perLine - 1) / perLine)
         return Double(lines) * lineHeight
     }

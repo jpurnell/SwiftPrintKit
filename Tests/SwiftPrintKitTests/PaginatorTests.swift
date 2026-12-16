@@ -59,8 +59,8 @@ extension AllTests {
 
         @Test("A table starting low on a page moves whole to the next page rather than orphan its header")
         func noOrphanHeader() throws {
-            // A 660 pt paragraph, then a table: 660 + 8 + 20 = 688, and header + first row needs 38 -> 726 > 720.
-            let measuring = FixedPrintMeasuring(elementHeights: ["p": [660]])
+            // A 690 pt paragraph leaves 720 - 690 - 8 = 22: room for the 20 pt header, not for header + first row (38).
+            let measuring = FixedPrintMeasuring(elementHeights: ["p": [690]])
             let document = Fixtures.document(
                 .paragraphs(PrintParagraphs(id: "p", paragraphs: ["x"])), Fixtures.table("t", rows: 2))
             let plan = try Fixtures.paginator(measuring).paginate(document, on: .usLetter)
@@ -87,14 +87,14 @@ extension AllTests {
         func rowsPerPage() throws {
             // rows per page = floor((contentHeight - 20) / 18); the last page may hold fewer.
             let cases: [(PaperSize, Int)] = [
-                (.usLetter.portrait(), 38),   // 720
-                (.usLetter.landscape(), 28),  // 540 -> 520 / 18
-                (.a4.portrait(), 42),         // 769.89
-                (.a4.landscape(), 25),        // 523.28
-                (.a5.portrait(), 29),         // 523.28
-                (.a5.landscape(), 17),        // 347.53
-                (.tabloid.portrait(), 64),    // 1152
-                (.tabloid.landscape(), 28),   // 720
+                (.usLetter.portrait(), 38),   // 700 / 18 = 38.9
+                (.usLetter.landscape(), 28),  // 520 / 18 = 28.9
+                (.a4.portrait(), 41),         // 749.89 / 18 = 41.66
+                (.a4.landscape(), 27),        // 503.28 / 18 = 27.96
+                (.a5.portrait(), 27),         // 503.28 / 18 = 27.96
+                (.a5.landscape(), 18),        // 327.53 / 18 = 18.2
+                (.tabloid.portrait(), 62),    // 1132 / 18 = 62.9
+                (.tabloid.landscape(), 38),    // 700 / 18 = 38.9
             ]
             for (paper, perPage) in cases {
                 // A 1 column table so no width logic interferes.
@@ -266,14 +266,16 @@ extension AllTests {
             let options = PaginationOptions(minimumTypeSize: 6)
             let plan = try Fixtures.paginator(options: options).paginate(
                 Fixtures.document(.fixedPage(PrintFixedPage(id: "p", payload: 0))), on: PaperSize.a5.portrait())
-            #expect(abs((plan.report.blocks.first?.scale ?? 0) - 347.53 / 500) < 1e-9)
+            let report = try #require(plan.report.blocks.first)
+            #expect(abs(report.scale - 347.53 / 500) < 1e-9)
         }
 
         @Test("The floor honours a fixed page's own nominal type size: 16 pt text may shrink further than 11 pt text")
         func nominalOverride() throws {
             let page = PrintBlock.fixedPage(PrintFixedPage(id: "p", payload: 0, nominalTypeSize: 16))  // floor 0.5
             let plan = try Fixtures.paginator().paginate(Fixtures.document(page), on: PaperSize.a5.portrait())
-            #expect(abs((plan.report.blocks.first?.scale ?? 0) - 347.53 / 500) < 1e-9)
+            let report = try #require(plan.report.blocks.first)
+            #expect(abs(report.scale - 347.53 / 500) < 1e-9)
         }
 
         @Test("An unsplittable callout taller than a page scales to fit within the floor, and is refused below it")
@@ -281,12 +283,16 @@ extension AllTests {
             let fits = FixedPrintMeasuring(wholeSizes: ["c": PrintSize(width: 540, height: 800)])
             let callout = PrintBlock.callout(PrintCallout(id: "c", text: "note"))
             let plan = try Fixtures.paginator(fits).paginate(Fixtures.document(callout), on: .usLetter)
-            #expect(abs((plan.report.blocks.first?.scale ?? 0) - 0.9) < 1e-9)
+            let report = try #require(plan.report.blocks.first)
+            #expect(abs(report.scale - 0.9) < 1e-9)
 
             let tooTall = FixedPrintMeasuring(wholeSizes: ["c": PrintSize(width: 540, height: 1_200)])
             let error = Fixtures.failure { try Fixtures.paginator(tooTall).paginate(Fixtures.document(callout), on: .usLetter) }
-            #expect(error != nil)
-            if case .cannotFit(_, let scale) = error { #expect(abs(scale - 0.6) < 1e-9) }
+            guard case .cannotFit(_, let scale) = error else {
+                Issue.record("expected cannotFit, got \(String(describing: error))")
+                return
+            }
+            #expect(abs(scale - 0.6) < 1e-9)
         }
 
         // MARK: Paginate: a fixed page with a declared split
@@ -469,6 +475,19 @@ extension AllTests {
             let empty = PrintDocument(title: "E", sections: [PrintSection(id: "s", title: "", blocks: [])])
             #expect(Fixtures.failure { try Fixtures.paginator().paginate(empty, on: .a4) } == .emptyDocument)
             #expect(Fixtures.failure { try Fixtures.paginator().paginate(PrintDocument(title: "E", sections: []), on: .a4) } == .emptyDocument)
+        }
+
+        @Test("A fixed page with a zero or non-finite nominal type size is refused, not divided by")
+        func badNominal() {
+            for size in [0.0, -3, .nan, .infinity] {
+                let page = PrintBlock.fixedPage(PrintFixedPage(id: "f", payload: 0, nominalTypeSize: size))
+                let error = Fixtures.failure { try Fixtures.paginator().paginate(Fixtures.document(page), on: .a4) }
+                guard case .invalidOptions = error else {
+                    Issue.record("expected invalidOptions for nominal \(size), got \(String(describing: error))")
+                    continue
+                }
+                #expect(error != .emptyDocument)
+            }
         }
 
         @Test("A table with no columns is malformed, not an empty page")
