@@ -1,26 +1,11 @@
 import Foundation
+import SwiftDeterminism
 import Testing
 @testable import SwiftPrintKit
 
 /// The root suite. Everything nests under it.
 @Suite("SwiftPrintKit")
 struct AllTests {}
-
-/// A seeded SplitMix64 generator. Every stochastic test draws from it, never from system randomness, so a failure
-/// reproduces from its seed alone.
-struct SeededGenerator: RandomNumberGenerator {
-    private var state: UInt64
-
-    init(seed: UInt64) { state = seed }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var mixed = state
-        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
-        return mixed ^ (mixed >> 31)
-    }
-}
 
 enum Fixtures {
     /// Every paper configuration the spec names: Letter, A4, A5 and Tabloid, portrait and landscape.

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftDeterminism
 import Testing
 @testable import SwiftPrintKit
 
@@ -501,7 +502,7 @@ extension AllTests {
 
         @Test("Random documents on every paper: every element placed once in order, no overflow, scale within the floor, no stranded heading")
         func invariants() throws {
-            var rng = SeededGenerator(seed: 0x5EED_2026)
+            var rng = SplitMix64(seed: 0x5EED_2026)
             var planned = 0
             for round in 0..<120 {
                 let paper = Fixtures.papers[round % Fixtures.papers.count]
@@ -520,7 +521,7 @@ extension AllTests {
             #expect(planned > 60, "the generator should mostly produce plannable documents (planned \(planned))")
         }
 
-        static func randomDocument(_ rng: inout SeededGenerator) -> PrintDocument {
+        static func randomDocument(_ rng: inout SplitMix64) -> PrintDocument {
             var sections: [PrintSection] = []
             for s in 0..<Int.random(in: 1...4, using: &rng) {
                 var blocks: [PrintBlock] = []

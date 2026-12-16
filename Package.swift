@@ -1,5 +1,5 @@
 // swift-tools-version: 6.2
-// legibility:description: Turn a document of tables, paragraphs and fixed pages into a page plan for any paper size: reflow, scale within a legibility floor, then paginate, and say what was done. Foundation only; the renderer is a separate target.
+// legibility:description: Turn a document of tables, paragraphs and fixed pages into a page plan for any paper size (reflow, scale within a legibility floor, then paginate, and say what was done), and render the plan to a vector PDF in memory with SwiftUI on Apple platforms. The planner is Foundation only; the renderer is a separate product.
 //
 // 6.2, not the local toolchain's default: a tools-version above a consumer's compiler is a
 // resolution failure on the machine that matters.
@@ -21,10 +21,13 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.4.3"),
+        // Test targets only: the one place random generators come from (SplitMix64), so every stochastic test reproduces from
+        // its seed. Neither product depends on it.
+        .package(url: "https://github.com/jpurnell/SwiftDeterminism.git", from: "1.4.0"),
     ],
     targets: [
         // Foundation only: no UI, no CoreGraphics, so it builds on Linux. The SwiftUI renderer is a separate target
-        // (`SwiftPrintKitRenderer`), deliberately not declared yet; see project/master_plan.md, "The renderer seam".
+        // (`SwiftPrintKitRenderer`); see project/master_plan.md, "The renderer seam".
         .target(
             name: "SwiftPrintKit",
             swiftSettings: [
@@ -33,7 +36,10 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftPrintKitTests",
-            dependencies: ["SwiftPrintKit"],
+            dependencies: [
+                "SwiftPrintKit",
+                .product(name: "SwiftDeterminism", package: "SwiftDeterminism"),
+            ],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ]

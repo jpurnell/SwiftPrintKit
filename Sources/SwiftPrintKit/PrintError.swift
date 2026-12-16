@@ -19,6 +19,9 @@ public enum PrintError: Error, Sendable, Hashable {
     case invalidSplit(block: String)
     /// The document has nothing to print.
     case emptyDocument
+    /// A renderer could not produce the file: no drawing context, a page that never drew, or a result that does not match
+    /// the plan. There is never an empty file in place of this.
+    case renderFailed(String)
 }
 
 extension PrintError: CustomStringConvertible {
@@ -39,6 +42,8 @@ extension PrintError: CustomStringConvertible {
             "fixed page \(block) declares a split with no segments"
         case .emptyDocument:
             "the document has nothing to print"
+        case .renderFailed(let reason):
+            "rendering failed: \(reason)"
         }
     }
 }

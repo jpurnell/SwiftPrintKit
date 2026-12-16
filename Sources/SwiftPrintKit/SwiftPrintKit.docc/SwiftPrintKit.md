@@ -6,7 +6,7 @@ Plan the pages of a printed document for any paper size, and say exactly what wa
 
 SwiftPrintKit takes a ``PrintDocument`` (tables, paragraphs, key-value lists, callouts and fixed pages) and a ``PaperSize``
 and returns a ``PrintPlan``: which block slices go on which page, at what scale, with which table columns. It is Foundation
-only, so it builds on Linux. Drawing the plan (PDF, SwiftUI) is the job of a separate renderer target.
+only, so it builds on Linux. Drawing the plan to a PDF with SwiftUI is the job of the separate `SwiftPrintKitRenderer` product.
 
 The ``Paginator`` follows one policy, in order:
 
@@ -58,6 +58,7 @@ previews use ``FixedPrintMeasuring``.
 - ``PrintKeyValues``
 - ``PrintKeyValue``
 - ``PrintCallout``
+- ``PrintSeverity``
 - ``PrintFixedPage``
 - ``FixedPageSplit``
 
@@ -68,6 +69,9 @@ previews use ``FixedPrintMeasuring``.
 - ``FixedPrintMeasuring``
 - ``BlockPart``
 - ``PrintSize``
+
+### Readable on paper
+- ``PrintColor``
 
 ### The result
 - ``PrintPlan``

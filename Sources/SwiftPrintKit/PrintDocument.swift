@@ -6,12 +6,15 @@ import Foundation
 public struct PrintDocument: Sendable {
     /// The document's title (used by renderers for PDF attributes, not drawn by the paginator).
     public var title: String
+    /// A line under the title in the page header (a scan date, a version). Empty draws none.
+    public var subtitle: String
     /// The sections, in order.
     public var sections: [PrintSection]
 
     /// Creates a document.
-    public init(title: String, sections: [PrintSection]) {
+    public init(title: String, subtitle: String = "", sections: [PrintSection]) {
         self.title = title
+        self.subtitle = subtitle
         self.sections = sections
     }
 }
@@ -188,17 +191,39 @@ public struct PrintKeyValues: Sendable {
     }
 }
 
+/// How serious a callout is. A renderer prints it as a word as well as any colour, so a black-and-white printout loses nothing.
+public enum PrintSeverity: String, Sendable, Hashable, Codable, CaseIterable {
+    /// Information.
+    case note
+    /// Something the reader should check.
+    case warning
+    /// Something is wrong or missing.
+    case problem
+
+    /// The word printed with the callout: "Note", "Warning" or "Problem".
+    public var label: String {
+        switch self {
+        case .note: "Note"
+        case .warning: "Warning"
+        case .problem: "Problem"
+        }
+    }
+}
+
 /// A callout block: a boxed note that is never split.
 public struct PrintCallout: Sendable {
     /// The block's identifier.
     public var id: String
     /// The note's text.
     public var text: String
+    /// How serious it is.
+    public var severity: PrintSeverity
 
     /// Creates a callout.
-    public init(id: String, text: String) {
+    public init(id: String, text: String, severity: PrintSeverity = .note) {
         self.id = id
         self.text = text
+        self.severity = severity
     }
 }
 
