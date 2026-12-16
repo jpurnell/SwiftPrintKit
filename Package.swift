@@ -18,6 +18,11 @@ let package = Package(
             name: "SwiftPrintKit",
             targets: ["SwiftPrintKit"]
         ),
+        // SwiftUI, Apple platforms only. On Linux the module is empty, so a package that lists both products still builds.
+        .library(
+            name: "SwiftPrintKitRenderer",
+            targets: ["SwiftPrintKitRenderer"]
+        ),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.4.3"),
@@ -34,10 +39,29 @@ let package = Package(
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ]
         ),
+        // Everything in this target sits behind `#if canImport(SwiftUI)`, so it compiles to an empty module on Linux.
+        .target(
+            name: "SwiftPrintKitRenderer",
+            dependencies: ["SwiftPrintKit"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ]
+        ),
         .testTarget(
             name: "SwiftPrintKitTests",
             dependencies: [
                 "SwiftPrintKit",
+                .product(name: "SwiftDeterminism", package: "SwiftDeterminism"),
+            ],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ]
+        ),
+        .testTarget(
+            name: "SwiftPrintKitRendererTests",
+            dependencies: [
+                "SwiftPrintKit",
+                "SwiftPrintKitRenderer",
                 .product(name: "SwiftDeterminism", package: "SwiftDeterminism"),
             ],
             swiftSettings: [

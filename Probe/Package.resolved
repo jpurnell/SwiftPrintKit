@@ -1,0 +1,24 @@
+{
+  "originHash" : "0c2420d6f29bca5a0917c6b491e8a81b32d88d40c94144e034d34829dc6af22f",
+  "pins" : [
+    {
+      "identity" : "swift-process-kernel",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jpurnell/swift-process-kernel.git",
+      "state" : {
+        "revision" : "ac69f8304541546d1e87d358ed49fe93cf6777cc",
+        "version" : "1.1.0"
+      }
+    },
+    {
+      "identity" : "swiftresourcemeter",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jpurnell/SwiftResourceMeter.git",
+      "state" : {
+        "revision" : "7f49d627c85adf7931119456030193401dff4775",
+        "version" : "1.0.0"
+      }
+    }
+  ],
+  "version" : 3
+}

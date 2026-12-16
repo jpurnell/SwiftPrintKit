@@ -1,13 +1,18 @@
 # SwiftPrintKit
 
-Plan the pages of a printed document for **any paper size**, and say exactly what was done to make it fit.
+Plan the pages of a printed document for **any paper size**, say exactly what was done to make it fit, and draw it to a
+vector PDF.
 
 Hand it a `PrintDocument` (tables, paragraphs, key-value lists, callouts, fixed pages) and a `PaperSize`; get back a
-`PrintPlan`: which slice of which block goes on which page, at what scale, with which table columns. Foundation only, no UI,
-so the core builds on Linux as well as Apple platforms. Drawing the plan (a PDF through SwiftUI's `ImageRenderer`) is a
-separate renderer target, not part of this product.
+`PrintPlan`: which slice of which block goes on which page, at what scale, with which table columns. Two products:
 
-**Status:** the core is built and tested locally; not yet published or tagged. See `CHANGELOG.md`.
+| Product | What | Platforms |
+|---|---|---|
+| `SwiftPrintKit` | The document model, `PaperSize`, the `Paginator`, `PrintError`, the `PrintReport`, and the readable-on-paper colour rule. Foundation only. | macOS, iOS, visionOS, **Linux** |
+| `SwiftPrintKitRenderer` | `PDFExporter` (SwiftUI `ImageRenderer` into an in-memory PDF), the real `PrintMeasuring`, PDF attributes, a `Transferable` `PDFFile`, `PrintStyle`. | macOS 14, iOS 17, visionOS 1 (an empty module elsewhere) |
+
+**Status:** both products are built and tested locally (macOS, iPhone, iPad and visionOS simulators for the renderer; Linux for
+the core); not yet published or tagged. See `CHANGELOG.md`.
 
 ## The policy
 
@@ -44,8 +49,57 @@ print(plan.report.pageCount, plan.report.blocksWithDroppedColumns.map(\.blockID)
 ## Measuring
 
 The paginator never guesses how text lays out. It asks a `PrintMeasuring` ("how big is this part of this block at this
-width"). The renderer will implement it with SwiftUI; `FixedPrintMeasuring` is the deterministic implementation the tests use.
+width"). `SwiftUIPrintMeasuring` (in the renderer) lays out the very view that will draw the block, offscreen, and reads its
+size; `FixedPrintMeasuring` is the deterministic implementation the paginator's tests use.
+
+## Rendering a PDF
+
+```swift
+import SwiftPrintKit
+import SwiftPrintKitRenderer
+
+let exporter = PDFExporter()                                  // PrintStyle.standard; a style is a small value, no token package
+let printed = try exporter.export(
+    document, paper: .a4.landscape(),
+    attributes: PDFAttributes(subject: "Weekly scan", keywords: ["stack map"], creator: "My App"))
+
+printed.data                                  // the PDF bytes, built in memory, never empty
+printed.report.pageCount                      // what was done: pages, scale per block, columns dropped
+ShareLink(item: PDFFile(printed, fileName: "Stack Map.pdf"), preview: SharePreview("Stack Map"))
+```
+
+What the renderer guarantees, each one tested:
+
+- **One PDF page per planned page**, each with the paper's media box (Letter, A4, A5, Tabloid, any size; portrait and
+  landscape). Text is real, selectable text (`PDFKit` finds it) and Charts in a fixed page stay vector: no image XObjects.
+- **Every row of a 200 row table appears exactly once** across pages, with its header repeated on each page of it.
+- **A fixed page scales to fit, within the floor.** One that would need less throws `cannotFit`; nothing is truncated.
+- **Columns dropped are said twice:** in the `PrintReport`, and on the page, in a note after the table (turn off with
+  `notesDroppedColumns: false`).
+- **Never an empty file.** An empty document, an unusable paper or style, too many pages, a block that cannot fit, or a drawing
+  that did not make the planned pages all throw a `PrintError`; the output is read back before it is returned. `PDFFile`
+  (the `Transferable`) throws on empty data instead of sharing it.
+- **Status is a word.** A callout prints Note, Warning or Problem; colour is never the only signal. A page is always the light
+  appearance on white, and text over a fill passes 4.5 to 1 (`PrintColor.readableText(on:)`).
+
+Fixed pages are SwiftUI views you supply: `PrintFixedPage.swiftUI(id:_:)` with a `PrintViewPayload`. Keep print views to plain
+stacks, text, shapes and Charts; `ScrollView`, `List` and `Table` do not render offscreen. Nothing is written to a path, and
+nothing goes through iCloud.
+
+## Testing
+
+```bash
+swift test                          # macOS: the planner and the renderer; also what Linux runs (the renderer tests compile out)
+scripts/run-hosted-tests.sh         # iPhone, iPad and visionOS simulators, through a generated host app (needs xcodegen)
+scripts/run-probe.sh                # memory and time of a 12 page export in a fresh process (SwiftResourceMeter), release and debug
+```
+
+Unhosted `swift test` on an iOS simulator hangs, which is why the iOS and visionOS runs are hosted. The resource budget is
+declared in `resource-budget.json` (ceilings chosen after measuring: a 12 page export in a fresh process grew peak memory by about
+39 MB on macOS arm64 and took about 0.55 s). That is a first export, which includes loading SwiftUI; what an export costs in an app
+that already has it loaded, and how much of the 39 MB is the framework, have not been measured.
 
 ## Requirements
 
-Swift 6.2 or later; macOS 14, iOS 17, visionOS 1, or Linux.
+Swift 6.2 or later; macOS 14, iOS 17, visionOS 1 (both products), or Linux (the core only). The tests depend on
+[SwiftDeterminism](https://github.com/jpurnell/SwiftDeterminism) for their seeded generators; neither product does.

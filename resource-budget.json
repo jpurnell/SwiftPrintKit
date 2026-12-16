@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "budgets": [
+    {
+      "id": "printkit.report-12-pages",
+      "proposal": "project/plans/proposals/2026-12-16_PrintableExport.md#9-resource-budget",
+      "probe": "Probe",
+      "marks": ["built"],
+      "ceilings": [
+        {"quantity": "runDelta", "limit": 60000000, "unit": "bytes", "configuration": "release"},
+        {"quantity": "delta", "limit": 60000000, "unit": "bytes", "configuration": "release"},
+        {"quantity": "delta", "limit": 60000000, "unit": "bytes", "configuration": "debug"},
+        {"quantity": "cpuTime", "ratio": 16.0, "unit": "ratio", "configuration": "release"},
+        {"quantity": "cpuTime", "ratio": 130.0, "unit": "ratio", "configuration": "debug"}
+      ]
+    }
+  ]
+}
