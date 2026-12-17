@@ -7,6 +7,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Prepared as 0.9.2 (additive only). Prompted by the dashboard Stack Map export freezing the UI on the main actor.
+
+### Added
+- `PDFExporter.export(_:paper:attributes:progress:) async throws -> PrintedDocument` (`@MainActor`): the same export, cut into
+  turns. It suspends after each block is measured and after each page is drawn, checks for cancellation at every suspension, and
+  reports progress on the main actor. Cancelling throws `CancellationError` (not a new `PrintError` case, which would break
+  consumers' exhaustive switches) and never returns bytes. Result identical to the synchronous call. The synchronous overload is
+  unchanged and not deprecated.
+- `Paginator.paginate(_:on:progress:) async throws -> PrintPlan` (core, Foundation only, Linux): the planner with the same
+  checkpoints, also between the chunks of a split paragraph. Runs on the caller's actor.
+- `PrintProgress` (`Sendable`, `Hashable`): `phase` (`.planning`, `.rendering`), `blocksPlanned`, `blockCount`, `pagesDone`,
+  `pageCount` (`nil` until planned) and `fraction` (0 to 1, never decreasing over an export).
+- Probe document `stack-map` (105 packages, 19 findings, 36 gaps, 17 pages on Letter) and the budget `printkit.stack-map-105` in
+  `resource-budget.json` (cpuTime ratio and peak memory, release and debug).
+
+### Changed (same output)
+- `ParagraphChunker` brackets the longest fitting prefix from an estimate and a line-sized gallop instead of bisecting
+  `0..<count`, and the lone-line check measures a 600 character look-ahead before the whole remainder. Same cuts, fewer and
+  shorter layouts: the 20,000 character fixture takes 137 instead of 184 chunk measurements on A5 (59 instead of 77 on Letter).
+- `SwiftUIPrintMeasuring` caches each column's widest cell per (table id, row count, title) when titles are unique, so a table that
+  drops a column does not lay out every surviving cell again.
+- Tests: core 75 to 84 (plan regression against v0.9.1, async equals sync, suspension points, cancellation, progress), renderer
+  30 to 40 (async export, cancellation mid-draw and mid-plan, progress, a responsiveness test, the column cache).
+
 ## [0.9.1] - 2026-12-17
 
 

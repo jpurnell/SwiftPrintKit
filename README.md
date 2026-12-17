@@ -96,12 +96,34 @@ Fixed pages are SwiftUI views you supply: `PrintFixedPage.swiftUI(id:_:)` with a
 stacks, text, shapes and Charts; `ScrollView`, `List` and `Table` do not render offscreen. Nothing is written to a path, and
 nothing goes through iCloud.
 
+## Keeping the UI responsive
+
+`PDFExporter.export` is `@MainActor`, because SwiftUI's `ImageRenderer` and its layout are, and the synchronous call holds the main
+actor until the last page is drawn (about 0.4 s of CPU for a 105 package Stack Map, several times that in a debug build or on a
+busy machine). The work cannot move off the main actor; it can stop monopolising it. The async overload cuts it into turns:
+
+```swift
+let task = Task { @MainActor in
+    try await PDFExporter().export(document, paper: .a4, progress: { progress in
+        bar = progress.fraction                  // 0...1, never goes backwards; progress.phase is .planning, then .rendering
+    })
+}
+// later, when the user dismisses the sheet:
+task.cancel()                                    // the call throws CancellationError and returns no bytes
+```
+
+It suspends (`Task.yield()`) after each block is measured and after each page is drawn, and checks for cancellation at each
+suspension, so input and animation run in between. The longest freeze left is one block's measurement or one page's drawing. The
+result is identical to the synchronous call (same plan, same report, same text); the synchronous overload is unchanged and not
+deprecated. The planner has the same shape for code that plans without drawing: `Paginator.paginate(_:on:progress:) async`
+(Foundation only, runs on the caller's actor, builds on Linux).
+
 ## Testing
 
 ```bash
 swift test                          # macOS: the planner and the renderer; also what Linux runs (the renderer tests compile out)
 scripts/run-hosted-tests.sh         # iPhone, iPad and visionOS simulators, through a generated host app (needs xcodegen)
-scripts/run-probe.sh                # memory and time of a 12 page export in a fresh process (SwiftResourceMeter), release and debug
+scripts/run-probe.sh                # memory and time of a 12 page report and a 105 package Stack Map in a fresh process (SwiftResourceMeter), release and debug
 ```
 
 Unhosted `swift test` on an iOS simulator hangs, which is why the iOS and visionOS runs are hosted. The resource budget is

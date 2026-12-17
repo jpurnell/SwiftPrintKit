@@ -5,13 +5,80 @@
       "id": "printkit.report-12-pages",
       "proposal": "project/plans/proposals/2026-12-16_PrintableExport.md#9-resource-budget",
       "probe": "Probe",
-      "marks": ["built"],
+      "marks": [
+        "built"
+      ],
       "ceilings": [
-        {"quantity": "runDelta", "limit": 60000000, "unit": "bytes", "configuration": "release"},
-        {"quantity": "delta", "limit": 60000000, "unit": "bytes", "configuration": "release"},
-        {"quantity": "delta", "limit": 60000000, "unit": "bytes", "configuration": "debug"},
-        {"quantity": "cpuTime", "ratio": 16.0, "unit": "ratio", "configuration": "release"},
-        {"quantity": "cpuTime", "ratio": 130.0, "unit": "ratio", "configuration": "debug"}
+        {
+          "quantity": "runDelta",
+          "limit": 60000000,
+          "unit": "bytes",
+          "configuration": "release"
+        },
+        {
+          "quantity": "delta",
+          "limit": 60000000,
+          "unit": "bytes",
+          "configuration": "release"
+        },
+        {
+          "quantity": "delta",
+          "limit": 60000000,
+          "unit": "bytes",
+          "configuration": "debug"
+        },
+        {
+          "quantity": "cpuTime",
+          "ratio": 16.0,
+          "unit": "ratio",
+          "configuration": "release"
+        },
+        {
+          "quantity": "cpuTime",
+          "ratio": 130.0,
+          "unit": "ratio",
+          "configuration": "debug"
+        }
+      ]
+    },
+    {
+      "id": "printkit.stack-map-105",
+      "proposal": "project/plans/proposals/2026-12-17_ResponsiveExport.md#2-cheaper-same-output",
+      "probe": "Probe",
+      "marks": [
+        "built"
+      ],
+      "ceilings": [
+        {
+          "quantity": "runDelta",
+          "limit": 40000000,
+          "unit": "bytes",
+          "configuration": "release"
+        },
+        {
+          "quantity": "delta",
+          "limit": 40000000,
+          "unit": "bytes",
+          "configuration": "release"
+        },
+        {
+          "quantity": "delta",
+          "limit": 40000000,
+          "unit": "bytes",
+          "configuration": "debug"
+        },
+        {
+          "quantity": "cpuTime",
+          "ratio": 12.0,
+          "unit": "ratio",
+          "configuration": "release"
+        },
+        {
+          "quantity": "cpuTime",
+          "ratio": 100.0,
+          "unit": "ratio",
+          "configuration": "debug"
+        }
       ]
     }
   ]

@@ -47,6 +47,13 @@ private struct TableKey: Hashable {
     var width: Double
 }
 
+/// One column of one table: the widest of its cells on one line does not depend on which other columns are shown.
+private struct ColumnKey: Hashable {
+    var id: String
+    var rowCount: Int
+    var title: String
+}
+
 private struct ListKey: Hashable {
     var id: String
     var count: Int
@@ -85,6 +92,7 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
     public let style: PrintStyle
 
     private var naturalWidths: [TableKey: [Double]] = [:]
+    private var columnIdeals: [ColumnKey: Double] = [:]
     private var tables: [TableKey: TableGeometry] = [:]
     private var lists: [ListKey: [Double]] = [:]
     private var keyWidths: [ListKey: Double] = [:]
@@ -253,20 +261,29 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
         let widthKey = TableKey(id: key.id, titles: key.titles, rowCount: key.rowCount, width: 0)
         if let cached = naturalWidths[widthKey] { return cached }
         let columnCount = table.columns.count
-        var views: [AnyView] = []
-        for (index, column) in table.columns.enumerated() where index < columnCount {
-            views.append(AnyView(cell(column.title, header: true)))
-        }
-        for row in table.rows {
-            for index in 0..<columnCount {
-                views.append(AnyView(cell(index < row.count ? row[index] : "", header: false)))
-            }
-        }
-        let ideals = sizes(of: views, width: nil).map { Double($0.width) }
+        // A column's widest cell is the same whichever other columns are shown, so a table that lost a column to reflow reuses
+        // what the full table measured instead of laying out every surviving cell again. Only when titles are unique can a
+        // column be told apart by its title.
+        let titles = table.columns.map(\.title)
+        let cacheable = Set(titles).count == columnCount
+        func columnKey(_ index: Int) -> ColumnKey { ColumnKey(id: key.id, rowCount: key.rowCount, title: titles[index]) }
         var widths = Array(repeating: 0.0, count: columnCount)
-        for (position, ideal) in ideals.enumerated() {
-            let column = position % max(columnCount, 1)
-            widths[column] = max(widths[column], ideal)
+        var missing: [Int] = []
+        for index in 0..<columnCount {
+            if cacheable, let known = columnIdeals[columnKey(index)] { widths[index] = known } else { missing.append(index) }
+        }
+        if !missing.isEmpty {
+            var views: [AnyView] = []
+            for index in missing { views.append(AnyView(cell(table.columns[index].title, header: true))) }
+            for row in table.rows {
+                for index in missing { views.append(AnyView(cell(index < row.count ? row[index] : "", header: false))) }
+            }
+            let ideals = sizes(of: views, width: nil).map { Double($0.width) }
+            for (position, ideal) in ideals.enumerated() {
+                let column = missing[position % missing.count]
+                widths[column] = max(widths[column], ideal)
+            }
+            if cacheable { for index in missing { columnIdeals[columnKey(index)] = widths[index] } }
         }
         let result = table.columns.indices.map { index -> Double in
             if let hint = table.columns[index].widthHint, hint.isFinite, hint > 0 { return hint }

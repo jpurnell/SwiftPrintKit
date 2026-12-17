@@ -71,6 +71,64 @@ struct ParagraphChunker {
         return measure(String(characters[start..<last]))
     }
 
+    /// Whether what is left after `end` is shorter than two lines. A prefix of the remainder that already reaches two lines settles
+    /// it without laying out all of it (height never falls as text is added), so only a remainder that really is short is measured
+    /// in full.
+    private func remainderIsShort(from end: Int) -> Bool {
+        let total = count
+        let probe = min(total, end + Self.shortLookahead)
+        if probe < total, height(end, probe) >= minimumHeight - Self.epsilon { return false }
+        return height(end, total) < minimumHeight - Self.epsilon
+    }
+
+    /// The characters a lone-line check looks at before measuring the whole remainder.
+    static let shortLookahead = 600
+
+    /// The end of the longest prefix of `start..<count` whose height is within `budget`, given that one character fits and the
+    /// whole remainder (`remainder` tall) does not.
+    ///
+    /// Height grows with length, so the answer is a boundary that a bisection finds; this one starts from where the budget says the
+    /// boundary should be (the remainder's height spread evenly over its characters) and widens by about a line at a time until it
+    /// brackets the boundary, so the probes are short pieces near the answer rather than the whole paragraph again and again.
+    private func longestFittingPrefix(from start: Int, budget: Double, remainder: Double) -> Int {
+        let total = count
+        // The remainder is taller than a budget that one character fits, so it is positive; a measurer that says otherwise
+        // gets the one character known to fit rather than a division by zero.
+        guard remainder > 0, remainder.isFinite, budget.isFinite else { return start + 1 }
+        var low = start + 1  // fits
+        var high = total  // does not fit
+        let span = Double(total - start)
+        let guess = start + (Int(exactly: (span * budget / remainder).rounded(.down)) ?? 0)
+        let line = max(minimumHeight / 2, Self.epsilon)
+        var step = max(8, Int(exactly: (span * line / remainder).rounded(.down)) ?? 8)  // about one line of characters
+        func fits(_ end: Int) -> Bool { height(start, end) <= budget + Self.epsilon }
+        let first = min(max(guess, low), high - 1)
+        if fits(first) {
+            low = first
+            var probe = first + step
+            while probe < high, fits(probe) {
+                low = probe
+                step *= 2
+                probe = low + step
+            }
+            if probe < high { high = probe }
+        } else {
+            high = first
+            var probe = first - step
+            while probe > low, !fits(probe) {
+                high = probe
+                step *= 2
+                probe = high - step
+            }
+            if probe > low { low = probe }
+        }
+        while high - low > 1 {
+            let middle = low + (high - low) / 2
+            if fits(middle) { low = middle } else { high = middle }
+        }
+        return low
+    }
+
     /// The next chunk from `start`, no taller than `budget`.
     ///
     /// - Parameters:
@@ -82,15 +140,10 @@ struct ParagraphChunker {
     func chunk(from start: Int, budget: Double, allowShort: Bool) -> Chunk? {
         let total = count
         guard start < total else { return nil }
-        if height(start, total) <= budget + Self.epsilon { return Chunk(end: total, endsMidWord: false) }
+        let remainder = height(start, total)
+        if remainder <= budget + Self.epsilon { return Chunk(end: total, endsMidWord: false) }
         guard height(start, start + 1) <= budget + Self.epsilon else { return nil }
-        // The longest prefix that fits. Height grows with length, so a bisection finds it.
-        var low = start + 1
-        var high = total
-        while high - low > 1 {
-            let middle = low + (high - low) / 2
-            if height(start, middle) <= budget + Self.epsilon { low = middle } else { high = middle }
-        }
+        let low = longestFittingPrefix(from: start, budget: budget, remainder: remainder)
         var reach = low
         while reach < total, characters[reach].isWhitespace { reach += 1 }  // trailing white space costs nothing
         var end = reach
@@ -104,7 +157,7 @@ struct ParagraphChunker {
             hard = true
         }
         // Never leave a lone line behind: give back words (or characters, inside a hard-broken word) until two lines remain.
-        while end < total, height(end, total) < minimumHeight - Self.epsilon {
+        while end < total, remainderIsShort(from: end) {
             guard let earlier = hard ? (end - 1 > start ? end - 1 : nil) : wordEnds.last(where: { $0 > start && $0 < end }) else {
                 break
             }

@@ -62,6 +62,13 @@ columns.
 The paginator never guesses how text lays out. It asks a ``PrintMeasuring``. The renderer supplies the real one; tests and
 previews use ``FixedPrintMeasuring``.
 
+### Planning without blocking
+
+``Paginator/paginate(_:on:progress:)`` is the asynchronous form of ``Paginator/paginate(_:on:)``. It returns the same plan but
+checks for cancellation and yields after each block it measures, each block it places and each chunk of a split paragraph, and it
+reports ``PrintProgress``. It runs on the caller's actor, so a measurer that must run on the main actor (the renderer's) is
+called from the main actor. A cancelled plan throws `CancellationError` and returns nothing.
+
 ## Topics
 
 ### Paper
@@ -87,6 +94,7 @@ previews use ``FixedPrintMeasuring``.
 
 ### Laying it out
 - ``Paginator``
+- ``PrintProgress``
 - ``PaginationOptions``
 - ``PrintMeasuring``
 - ``FixedPrintMeasuring``

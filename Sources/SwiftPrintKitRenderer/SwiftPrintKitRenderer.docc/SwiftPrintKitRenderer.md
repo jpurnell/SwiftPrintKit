@@ -55,6 +55,13 @@ render offscreen.
 view that draws it, offscreen, with `ImageRenderer`'s render closure or a `Layout` probe. It never asks a hosting view for
 `sizeThatFits`, which is wrong for tables on iOS and visionOS.
 
+### Keeping the UI responsive
+
+``PDFExporter/export(_:paper:attributes:progress:)`` is the asynchronous export. SwiftUI's `ImageRenderer` must run on the main
+actor, so the work stays there, but it is cut into turns: the call suspends after each block is measured and after each page is
+drawn, so input and animation run in between. Cancelling the task throws `CancellationError` and never returns bytes. The result is
+identical to ``PDFExporter/export(_:paper:attributes:)``, which is unchanged.
+
 ### Testing
 
 macOS runs the tests under `swift test`. iOS and visionOS tests must be **hosted** in an app (unhosted `swift test` on an iOS

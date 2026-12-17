@@ -65,8 +65,9 @@ func measureExport(name: String) throws(MeterError) -> ResourceMeasurement {
     } catch {
         fail("the reference document did not export (\(error))", status: 1)
     }
-    guard printed.pageCount == ReferenceDocument.pageCount else {
-        fail("the reference document came to \(printed.pageCount) pages, not \(ReferenceDocument.pageCount)", status: 1)
+    let expected = ReferenceDocument.pageCount(named: name) ?? ReferenceDocument.pageCount
+    guard printed.pageCount == expected else {
+        fail("the reference document came to \(printed.pageCount) pages, not \(expected)", status: 1)
     }
     return try run.finish(
         name: name, outcome: .ok, extras: ["pages": String(printed.pageCount), "bytes": String(printed.data.count)])
