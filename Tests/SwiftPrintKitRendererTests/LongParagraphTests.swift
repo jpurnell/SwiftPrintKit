@@ -87,6 +87,10 @@ extension RendererTests {
             for token in tokens { #expect(read.occurrences(of: token) == 1, "\(token) on \(Samples.label(paper))") }
         }
 
+        #if os(macOS)
+        // macOS only: the real measurer's boundaries are the system font's metrics, which differ on iOS and visionOS (the same text
+        // wraps differently), so the offsets are not portable. The core's `PlanRegressionTests` pins the same fixtures on every
+        // platform with the fixed measurer; this pins them against the real one where it was recorded.
         /// The page boundaries the real measurer gave these fixtures in v0.9.1 (upper bound of each chunk's text range), recorded
         /// before the planner was made cheaper: a faster planner must cut the text in the same places.
         @Test("The real measurer cuts the 3,000 and 20,000 character fixtures where v0.9.1 did",
@@ -106,6 +110,7 @@ extension RendererTests {
             ).paginate(document, on: paper)
             #expect(plan.pages.flatMap(\.placements).map { $0.textRange?.upperBound ?? -1 } == ends)
         }
+        #endif
 
         @Test("Text stays inside the content area on a split paragraph")
         func staysInside() throws {
