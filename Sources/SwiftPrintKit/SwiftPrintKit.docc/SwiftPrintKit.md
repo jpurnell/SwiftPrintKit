@@ -57,6 +57,43 @@ A table counts as fitting when its measured width is within a hundredth of a poi
 stretches columns to the content width returns it only up to rounding. A table half a point or more too wide still drops
 columns.
 
+### Styled blocks: cards, a masthead, chips and keeping together
+
+Beyond tables and prose, a document can carry the blocks a design system draws. A ``PrintCardGrid`` lays cards out in columns that
+reflow with the paper (``PrintCardColumns``: two on compact paper, three on standard, four on large, never fewer than one and never
+narrower than ``PrintCardGrid/minimumCardWidth``); the paginator places whole rows, so a card is never split across pages and the
+cards keep reading order, and a grid too narrow for two columns becomes a single column or, with ``PrintCardFallback/table``, a table
+(``PrintCardGrid/asTable()``). A ``PrintMasthead`` is the first-page title block. A ``PrintGroup`` keeps a run of blocks on one page when
+they fit one. ``PrintParagraphs/keepWithNext`` and ``PrintKeyValues/keepWithNext`` keep a block's last element with the first slice of
+the next block. Status is a ``PrintChip`` or a per-cell ``PrintCellStyle`` (``PrintTable/cellStyles``): always a word, outlined or tinted
+by a ``PrintTone``, with an optional ``PrintMarker`` whose shape is different for every tone, so a grayscale printout loses nothing.
+
+```swift
+import SwiftPrintKit
+
+let grid = PrintCardGrid(id: "gaps", cards: [
+    PrintCard(label: "#13", title: "Design tokens", description: "Shared colour, type and spacing.",
+              chip: PrintChip("Open", tone: .emphasis), footer: "Builds on SwiftCLIKit"),
+])
+let detail = PrintGroup(id: "gap-13", blocks: [
+    .heading(PrintHeading(id: "gap-13.h", text: "#13 Design tokens", level: 3)),
+    .keyValues(PrintKeyValues(id: "gap-13.kv", pairs: [PrintKeyValue(key: "State", value: "Open", chipTone: .emphasis)])),
+])
+let styledDocument = PrintDocument(title: "Stack Map", sections: [
+    PrintSection(id: "top", title: "", blocks: [.masthead(PrintMasthead(id: "m", title: "Stack Map", subtitle: "Scanned today"))]),
+    PrintSection(id: "gaps", title: "Gaps", blocks: [.cardGrid(grid), .group(detail)]),
+])
+let styledPlan = try Paginator(measuring: FixedPrintMeasuring()).paginate(styledDocument, on: PaperSize.a4.portrait())
+print(styledPlan.report.cardGrids.map(\.cardColumns), styledPlan.report.splitGroups)
+```
+
+### Style values
+
+``PrintMetrics`` (sizes, rule weights, margins and the grid, in points) and ``PrintPalette`` (inks whose pairs hold their contrast,
+repaired by ``PrintPalette/ensuringContrast()`` and convertible with ``PrintPalette/grayscale()``) are the Foundation-only halves of a
+print style; an adapter from a design-token package fills them in, and the renderer's `PrintStyle` is built from them. ``PaperClass``
+(``PaperSize/paperClass``) says whether a sheet is compact, standard or large.
+
 ### Measuring
 
 The paginator never guesses how text lays out. It asks a ``PrintMeasuring``. The renderer supplies the real one; tests and
@@ -101,8 +138,30 @@ called from the main actor. A cancelled plan throws `CancellationError` and retu
 - ``BlockPart``
 - ``PrintSize``
 
+### Cards, mastheads and groups
+- ``PrintCardGrid``
+- ``PrintCard``
+- ``PrintCardColumns``
+- ``PrintCardFallback``
+- ``PrintMasthead``
+- ``PrintMastheadFact``
+- ``PrintGroup``
+
+### Status
+- ``PrintTone``
+- ``PrintChip``
+- ``PrintMarker``
+- ``PrintMarkerShape``
+- ``PrintCellStyle``
+- ``PrintCellAddress``
+
 ### Readable on paper
 - ``PrintColor``
+- ``PrintPalette``
+- ``PrintPaletteFinding``
+- ``PrintMetrics``
+- ``PrintTypeface``
+- ``PaperClass``
 
 ### The result
 - ``PrintPlan``

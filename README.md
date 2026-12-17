@@ -96,6 +96,36 @@ Fixed pages are SwiftUI views you supply: `PrintFixedPage.swiftUI(id:_:)` with a
 stacks, text, shapes and Charts; `ScrollView`, `List` and `Table` do not render offscreen. Nothing is written to a path, and
 nothing goes through iCloud.
 
+## The design system on paper
+
+Print can share the screen's Swiss look. Beyond tables and prose, a document can hold a masthead, a grid of cards (a heavy ink rule, a
+label, an outlined status chip, a title, a description and a footer) that reflows two, three or four columns by paper class, status
+chips and tinted cells with a marker shape of their own per tone, key-values whose keys are small tracked capitals, and groups that are
+kept whole on a page. Every status prints as a word, so a grayscale printout loses nothing; every pair of inks holds its contrast
+(7 to 1 for body text, 4.5 to 1 for the rest, on white paper, in colour and in grayscale); no type is below 8 pt.
+
+The `SwiftPrintKitDesignTokens` product reads [DesignTokens](https://github.com/jpurnell/DesignTokens) 1.2.0's print tokens and fills
+in the kit's plain values (`PrintMetrics`, `PrintPalette`) and, on Apple platforms, the renderer's `PrintStyle`. The core and renderer
+products do not depend on DesignTokens.
+
+```swift
+import DesignTokens
+import SwiftPrintKit
+import SwiftPrintKitDesignTokens
+import SwiftPrintKitRenderer
+
+@MainActor func render(_ document: PrintDocument) throws -> Data {
+    let tokens = try PrintTokens.make(for: Theme.swiss)
+    let paper = PaperSize.a4.applyingMargins(of: tokens)          // the margins the grid was laid out for
+    let style = try PrintStyle(tokens: tokens, paper: paper)      // .grayscale for a black-and-white printer
+    return try PDFExporter(style: style).export(document, paper: paper).data
+}
+```
+
+The legibility floor is taken against the smallest type a style sets in content (the label role as well as the body), so with the
+Swiss tokens (8 pt labels) a table is never scaled at all: it drops columns by priority and, if its required columns still do not fit,
+`cannotFit` is thrown. A document that uses none of these blocks plans and draws exactly as in 0.9.
+
 ## Keeping the UI responsive
 
 `PDFExporter.export` is `@MainActor`, because SwiftUI's `ImageRenderer` and its layout are, and the synchronous call holds the main
@@ -123,7 +153,7 @@ deprecated. The planner has the same shape for code that plans without drawing: 
 ```bash
 swift test                          # macOS: the planner and the renderer; also what Linux runs (the renderer tests compile out)
 scripts/run-hosted-tests.sh         # iPhone, iPad and visionOS simulators, through a generated host app (needs xcodegen)
-scripts/run-probe.sh                # memory and time of a 12 page report and a 105 package Stack Map in a fresh process (SwiftResourceMeter), release and debug
+scripts/run-probe.sh                # memory and time of a 12 page report, a 105 package Stack Map and a styled card-and-chip document in a fresh process (SwiftResourceMeter), release and debug
 ```
 
 Unhosted `swift test` on an iOS simulator hangs, which is why the iOS and visionOS runs are hosted. The resource budget is

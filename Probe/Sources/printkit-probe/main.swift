@@ -61,7 +61,7 @@ func measureExport(name: String) throws(MeterError) -> ResourceMeasurement {
     try run.markBuilt()
     let printed: PrintedDocument
     do {
-        printed = try PDFExporter().export(document, paper: .usLetter)
+        printed = try PDFExporter(style: ReferenceDocument.style(named: name)).export(document, paper: .usLetter)
     } catch {
         fail("the reference document did not export (\(error))", status: 1)
     }

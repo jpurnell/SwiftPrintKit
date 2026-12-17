@@ -24,6 +24,8 @@ let workloads = [
              runDeltaLimit: 60_000_000, deltaLimit: 60_000_000),
     Workload(budgetID: "printkit.stack-map-105", document: ReferenceDocument.stackMapName, pages: ReferenceDocument.stackMapPageCount,
              runDeltaLimit: 40_000_000, deltaLimit: 40_000_000),
+    Workload(budgetID: "printkit.styled-cards", document: ReferenceDocument.styledCardsName, pages: ReferenceDocument.styledCardsPageCount,
+             runDeltaLimit: 65_000_000, deltaLimit: 65_000_000),
 ]
 
 private func runner() throws -> ProbeRunner {

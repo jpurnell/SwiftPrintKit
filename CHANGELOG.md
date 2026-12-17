@@ -7,6 +7,45 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Additive API; planned as 0.10.0. Prompted by the dashboard's Stack Map print adopting the design system. Images, figures and page
+templates are not in this release (0.11 and 0.12: the dashboard needs the look first).
+
+**Compatibility note.** `PrintBlock` gains three cases (`.cardGrid`, `.masthead`, `.group`). Source that only constructs blocks is
+unaffected; an exhaustive `switch` over `PrintBlock` needs the new cases (as it will for any later block). Plans and drawings for
+documents that use none of the new blocks are unchanged.
+
+### Added
+- Blocks: `PrintCardGrid` / `PrintCard` / `PrintCardColumns` / `PrintCardFallback` (cards in columns by paper class and width, whole
+  rows only, reading order, fallback to one column or a table), `PrintMasthead` / `PrintMastheadFact`, `PrintGroup` (kept whole on one
+  page when it fits one; `PrintReport.splitGroups` names those that cannot), `keepWithNext` on `PrintParagraphs` and `PrintKeyValues`.
+- Status: `PrintTone`, `PrintChip`, `PrintMarker`, `PrintMarkerShape` (one shape per tone, vector), `PrintCellStyle`, `PrintCellAddress`,
+  `PrintTable.cellStyles`, `PrintKeyValue.chipTone`, `PrintTable.keeping(columns:)`.
+- Style values (core, Foundation only): `PaperClass` and `PaperSize.paperClass`, `PrintTypeface`, `PrintMetrics`, `PrintPalette`
+  (`findings()`, `ensuringContrast()`, `grayscale()`), `PrintColor.grayscale()`.
+- Renderer: `PrintStyle(metrics:palette:)`, `PrintStyle.label` (`PrintLabelStyle`), `.headingRules` (`PrintHeadingRules`,
+  `PrintHeadingRule`: weight, ink and place per heading level), `.rules` (`PrintRuleWeights`), `.headingSizes`, `.titleSize`,
+  `.smallestContentSize`; `PrintInk` gains `emphasis`, `positive`, `negative`, `caution` and `init(palette:)`.
+- Report: `BlockReport.cardColumns`, `.usedTableFallback`, `.groupID`; `PrintReport.cardGrids`, `.splitGroups`;
+  `PrintPlacement.memberIndex`, `.cardColumns`, `.isTableFallback`.
+- `FixedPrintMeasuring` measures the new blocks (`cardChrome`, `mastheadHeight`).
+- Product `SwiftPrintKitDesignTokens` (depends on DesignTokens 1.2.0 and the kit; core and renderer stay free of it):
+  `PrintPalette(tokens:mode:)`, `PrintMetrics(tokens:paper:)`, `PaperSize.applyingMargins(of:)` and, on Apple platforms,
+  `PrintStyle(tokens:paper:mode:)`.
+- Probe document `styled-cards` (17 pages on Letter) and the budget `printkit.styled-cards`.
+
+### Changed
+- `PDFExporter(style:)` takes the paginator's nominal type size from `PrintStyle.smallestContentSize` (the body, or the label role if
+  smaller), so no label is scaled below 8 pt. For a style with no label role this is the body size, as before.
+- A key-value pair's value, a table header and a table cell are drawn by the styled views when the style asks for them; with
+  `PrintStyle.standard` they are drawn as in 0.9.
+
+### Fixed
+- Half-point rules (the hairline under each table row, 0.5 pt) were not drawn at all under some rows, because a frame of half a point is
+  rounded to the pixel grid. Rules are now drawn on the bottom edge of a frame at least one point tall; measured heights are unchanged.
+
+### Tests
+- Core 84 to 119, DesignTokens adapter 11 (all 16 shipped themes, colour and grayscale, every paper class), renderer 40 to 52.
+
 ## [0.9.2] - 2026-12-17
 
 Additive only. Prompted by the dashboard Stack Map export freezing the UI on the main actor.

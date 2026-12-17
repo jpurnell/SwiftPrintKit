@@ -80,6 +80,46 @@
           "configuration": "debug"
         }
       ]
+    },
+    {
+      "id": "printkit.styled-cards",
+      "proposal": "project/plans/proposals/2026-12-17_StyledBlocks.md",
+      "probe": "Probe",
+      "marks": [
+        "built"
+      ],
+      "ceilings": [
+        {
+          "quantity": "runDelta",
+          "limit": 65000000,
+          "unit": "bytes",
+          "configuration": "release"
+        },
+        {
+          "quantity": "delta",
+          "limit": 65000000,
+          "unit": "bytes",
+          "configuration": "release"
+        },
+        {
+          "quantity": "delta",
+          "limit": 65000000,
+          "unit": "bytes",
+          "configuration": "debug"
+        },
+        {
+          "quantity": "cpuTime",
+          "ratio": 13.0,
+          "unit": "ratio",
+          "configuration": "release"
+        },
+        {
+          "quantity": "cpuTime",
+          "ratio": 110.0,
+          "unit": "ratio",
+          "configuration": "debug"
+        }
+      ]
     }
   ]
 }

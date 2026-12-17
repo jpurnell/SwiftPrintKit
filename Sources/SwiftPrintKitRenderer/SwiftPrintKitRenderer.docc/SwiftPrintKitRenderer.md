@@ -79,6 +79,12 @@ simulator hangs): `scripts/run-hosted-tests.sh` generates a host app and test bu
 - ``PrintStyle``
 - ``PrintInk``
 - ``PrintFontDesign``
+- ``PrintLabelStyle``
+- ``PrintHeadingRules``
+- ``PrintHeadingRule``
+- ``PrintRulePlacement``
+- ``PrintRuleInk``
+- ``PrintRuleWeights``
 
 ### Fixed pages
 - ``PrintViewPayload``

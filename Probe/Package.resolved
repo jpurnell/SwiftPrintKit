@@ -2,6 +2,15 @@
   "originHash" : "0c2420d6f29bca5a0917c6b491e8a81b32d88d40c94144e034d34829dc6af22f",
   "pins" : [
     {
+      "identity" : "designtokens",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jpurnell/DesignTokens.git",
+      "state" : {
+        "revision" : "1d6259c5493490860a87e469a5cdc0c860e4780e",
+        "version" : "1.2.0"
+      }
+    },
+    {
       "identity" : "swift-process-kernel",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpurnell/swift-process-kernel.git",

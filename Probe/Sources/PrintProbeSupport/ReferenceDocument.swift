@@ -1,5 +1,6 @@
 import Foundation
 import SwiftPrintKit
+import SwiftPrintKitRenderer
 
 /// The reference workload the probe measures: a stack-map-shaped report that comes to exactly twelve US Letter pages.
 ///
@@ -7,7 +8,7 @@ import SwiftPrintKit
 /// pass rate, notes), then a long gap list and its evidence paragraphs. It is deterministic: the same document every time.
 public enum ReferenceDocument {
     /// The names the probe accepts for `--document`.
-    public static let names = ["report-12-pages", "stack-map"]
+    public static let names = ["report-12-pages", "stack-map", "styled-cards"]
 
     /// The default document, the one the budget is calibrated on.
     public static let defaultName = "report-12-pages"
@@ -23,6 +24,7 @@ public enum ReferenceDocument {
         switch name {
         case defaultName: pageCount
         case stackMapName: stackMapPageCount
+        case styledCardsName: styledCardsPageCount
         default: nil
         }
     }
@@ -36,8 +38,61 @@ public enum ReferenceDocument {
         switch name {
         case defaultName: report()
         case stackMapName: stackMap()
+        case styledCardsName: styledCards()
         default: nil
         }
+    }
+
+    /// The name of the styled document: the design-system look at the Stack Map's scale (a masthead, a grid of cards with chips, a table
+    /// with chip and marker cells, and gap details held together), exported in the Swiss style.
+    public static let styledCardsName = "styled-cards"
+
+    /// The number of pages the styled document comes to on US Letter portrait in ``style(named:)``.
+    public static let styledCardsPageCount = 17
+
+    /// The style the document called `name` is exported in: the plain default for the older documents, the Swiss look (the label role,
+    /// heavy rules, tones) for the styled one.
+    public static func style(named name: String) -> PrintStyle {
+        name == styledCardsName ? PrintStyle(metrics: PrintMetrics(), palette: .standard) : .standard
+    }
+
+    static func styledCards() -> PrintDocument {
+        let tones: [(String, PrintTone)] = [("Open", .emphasis), ("Closed", .positive), ("In progress", .caution), ("Blocked", .negative), ("Planned", .neutral)]
+        let cards = (0..<60).map { index -> PrintCard in
+            let (word, tone) = tones[index % tones.count]
+            return PrintCard(
+                label: "#\(index + 1)", title: "Capability number \(index)",
+                description: "Shared colour, type and spacing for every surface the portfolio prints on, described at some length.",
+                chip: PrintChip(word, tone: tone), footer: "Builds on SwiftCLIKit and SwiftGUIKit")
+        }
+        let columns = [
+            PrintColumn(title: "Package", priority: .required), PrintColumn(title: "Layer", priority: .normal),
+            PrintColumn(title: "Status", priority: .required), PrintColumn(title: "Version", priority: ColumnPriority(40)),
+            PrintColumn(title: "Notes", priority: .low),
+        ]
+        var table = PrintTable(
+            id: "packages", columns: columns,
+            rows: (0..<105).map { ["package-\($0)", "Layer \($0 % 7)", tones[$0 % 5].0, "1.\($0 % 9).0", "Checked against the corpus on every run."] })
+        for row in 0..<105 { table.cellStyles[PrintCellAddress(row: row, column: 2)] = .chip(tones[row % 5].1, marker: .tone) }
+        let details = (0..<36).map { index in
+            PrintBlock.group(PrintGroup(id: "gap\(index)", blocks: [
+                .heading(PrintHeading(id: "gap\(index).h", text: "#\(index + 1) Capability number \(index)", level: 3)),
+                .paragraphs(PrintParagraphs(
+                    id: "gap\(index).p", paragraphs: [String(repeating: "The capability is needed by several packages and described here at length. ", count: 6)],
+                    keepWithNext: true)),
+                .keyValues(PrintKeyValues(id: "gap\(index).kv", pairs: [
+                    PrintKeyValue(key: "State", value: tones[index % 5].0, chipTone: tones[index % 5].1),
+                    PrintKeyValue(key: "Builds on", value: "SwiftCLIKit, SwiftGUIKit")])),
+            ]))
+        }
+        return PrintDocument(title: "Stack Map", subtitle: "Scanned today", sections: [
+            PrintSection(id: "top", title: "", blocks: [.masthead(PrintMasthead(
+                id: "masthead", title: "Stack Map", subtitle: "105 packages, 60 gaps",
+                facts: [PrintMastheadFact(label: "Packages", value: "105"), PrintMastheadFact(label: "Gaps", value: "60")]))]),
+            PrintSection(id: "gaps", title: "Gaps", blocks: [.cardGrid(PrintCardGrid(id: "cards", cards: cards))]),
+            PrintSection(id: "packages", title: "Packages", blocks: [.table(table)]),
+            PrintSection(id: "detail", title: "Gap detail", blocks: details),
+        ])
     }
 
     private static let statuses = ["Shipped", "Maturing", "Building", "Planned"]
