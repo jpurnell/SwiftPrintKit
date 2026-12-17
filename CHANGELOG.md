@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-17
+
 Additive API; planned as 0.10.0. Prompted by the dashboard's Stack Map print adopting the design system. Images, figures and page
 templates are not in this release (0.11 and 0.12: the dashboard needs the look first).
 
@@ -154,7 +156,8 @@ adopt it as adopter 1. Until 1.0.0 the public API may still change.
 - The three-step policy: reflow (columns drop by priority, reported), scale within a legibility floor (never above 1), paginate
   (tables split between rows with the header repeated; a heading is never last on a page; typed `cannotFit` and `tooManyPages`).
 
-[Unreleased]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jpurnell/SwiftPrintKit/releases/tag/v0.9.0
