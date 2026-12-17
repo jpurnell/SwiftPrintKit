@@ -53,6 +53,12 @@ public enum PrintBlock: Sendable {
     case callout(PrintCallout)
     /// An opaque page the renderer draws, with a declared split policy.
     case fixedPage(PrintFixedPage)
+    /// Cards in columns that reflow with the paper; whole rows, never a split card.
+    case cardGrid(PrintCardGrid)
+    /// The first-page title block: title, subtitle, counts and a heavy rule. Never split.
+    case masthead(PrintMasthead)
+    /// A run of blocks kept on one page when they fit one.
+    case group(PrintGroup)
 
     /// The block's identifier.
     public var id: String {
@@ -63,6 +69,9 @@ public enum PrintBlock: Sendable {
         case .keyValues(let value): value.id
         case .callout(let value): value.id
         case .fixedPage(let value): value.id
+        case .cardGrid(let value): value.id
+        case .masthead(let value): value.id
+        case .group(let value): value.id
         }
     }
 
@@ -75,6 +84,9 @@ public enum PrintBlock: Sendable {
         case .keyValues: "keyValues"
         case .callout: "callout"
         case .fixedPage: "fixedPage"
+        case .cardGrid: "cardGrid"
+        case .masthead: "masthead"
+        case .group: "group"
         }
     }
 }
@@ -140,12 +152,17 @@ public struct PrintTable: Sendable {
     public var columns: [PrintColumn]
     /// The rows; each row has one string per column.
     public var rows: [[String]]
+    /// How individual cells are drawn beyond their text: a tone, an outlined chip, a marker. Keyed by the row and column as written,
+    /// so a style follows its column when reflow drops others. Styles never change what is measured by the paginator; the measurer
+    /// sees them only as part of the table it is asked about.
+    public var cellStyles: [PrintCellAddress: PrintCellStyle]
 
     /// Creates a table.
-    public init(id: String, columns: [PrintColumn], rows: [[String]]) {
+    public init(id: String, columns: [PrintColumn], rows: [[String]], cellStyles: [PrintCellAddress: PrintCellStyle] = [:]) {
         self.id = id
         self.columns = columns
         self.rows = rows
+        self.cellStyles = cellStyles
     }
 }
 
@@ -155,11 +172,15 @@ public struct PrintParagraphs: Sendable {
     public var id: String
     /// The paragraphs, in order.
     public var paragraphs: [String]
+    /// Whether the last paragraph stays on the page of the first slice of the block after it (a paragraph that introduces a list).
+    /// When the pair fits no page the blocks flow as if this were `false`; nothing throws.
+    public var keepWithNext: Bool
 
     /// Creates a paragraphs block.
-    public init(id: String, paragraphs: [String]) {
+    public init(id: String, paragraphs: [String], keepWithNext: Bool = false) {
         self.id = id
         self.paragraphs = paragraphs
+        self.keepWithNext = keepWithNext
     }
 
     /// The text of one paragraph, or of the part of it a split slice shows.
@@ -187,11 +208,14 @@ public struct PrintKeyValue: Sendable, Hashable {
     public var key: String
     /// The value.
     public var value: String
+    /// When set, the value is drawn as an outlined chip in this tone (its words are the value, so grayscale loses nothing).
+    public var chipTone: PrintTone?
 
     /// Creates a pair.
-    public init(key: String, value: String) {
+    public init(key: String, value: String, chipTone: PrintTone? = nil) {
         self.key = key
         self.value = value
+        self.chipTone = chipTone
     }
 }
 
@@ -201,11 +225,14 @@ public struct PrintKeyValues: Sendable {
     public var id: String
     /// The pairs, in order.
     public var pairs: [PrintKeyValue]
+    /// Whether the last pair stays on the page of the first slice of the block after it. See ``PrintParagraphs/keepWithNext``.
+    public var keepWithNext: Bool
 
     /// Creates a key-value block.
-    public init(id: String, pairs: [PrintKeyValue]) {
+    public init(id: String, pairs: [PrintKeyValue], keepWithNext: Bool = false) {
         self.id = id
         self.pairs = pairs
+        self.keepWithNext = keepWithNext
     }
 }
 

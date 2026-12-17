@@ -6,11 +6,13 @@ public struct PrintPlacement: Sendable, Hashable {
     public var sectionIndex: Int
     /// The block's index in the section, or `nil` for the section's own heading.
     public var blockIndex: Int?
+    /// For a block inside a ``PrintGroup``: its index in ``PrintGroup/flattened``. `nil` for every other block.
+    public var memberIndex: Int? = nil
     /// The block's identifier.
     public var blockID: String
     /// The kind of block (see ``PrintBlock/kind``).
     public var kind: String
-    /// The elements placed: table rows, paragraphs, pairs or fixed-page segments. A whole unsplit block is `0..<1`; a table
+    /// The elements placed: table rows, paragraphs, pairs, cards or fixed-page segments. A whole unsplit block is `0..<1`; a table
     /// with no rows is `0..<0`.
     public var elements: Range<Int>
     /// Whether the table header is drawn at the top of this slice (every slice of a table; always `false` for other blocks).
@@ -34,6 +36,11 @@ public struct PrintPlacement: Sendable, Hashable {
     /// The height reserved at the top of this slice for the "continued" marker the renderer draws, in points; 0 unless this is a
     /// later chunk of a split paragraph (``textRange`` starting above 0). Already part of ``height``.
     public var continuationMarkerHeight: Double = 0
+    /// For a card grid: the columns the cards are laid out in on this page (the same on every slice of one grid). 0 for every other
+    /// block, and for a grid planned as a table (see ``isTableFallback``).
+    public var cardColumns: Int = 0
+    /// Whether this slice is a card grid drawn as a table (``PrintCardFallback/table``): `elements` are card indices, one table row each.
+    public var isTableFallback: Bool = false
     /// Whether this chunk ends inside a word, because a single word was longer than a line and had to be hard-broken. Never
     /// `true` otherwise: chunks break at sentence ends, then at word boundaries.
     public var endsMidWord: Bool = false
@@ -71,6 +78,12 @@ public struct BlockReport: Sendable, Hashable {
     public var splitParagraphCount: Int = 0
     /// How many chunk boundaries fell inside a word, because one word was longer than a line. 0 almost always.
     public var hardBrokenWordCount: Int = 0
+    /// For a card grid: the columns it was laid out in. 0 for every other block and for a grid drawn as a table.
+    public var cardColumns: Int = 0
+    /// Whether a card grid was too narrow for two columns and was drawn as a table (``PrintCardFallback/table``).
+    public var usedTableFallback: Bool = false
+    /// The identifier of the ``PrintGroup`` the block belongs to, or `nil`.
+    public var groupID: String? = nil
 }
 
 /// What the paginator did, so nothing is dropped, shrunk or split without being said.
@@ -92,6 +105,19 @@ public struct PrintReport: Sendable, Hashable {
     public var splitParagraphs: [BlockReport] { blocks.filter { $0.splitParagraphCount > 0 } }
     /// The blocks where a single word was longer than a line, so a chunk boundary fell inside it.
     public var blocksWithHardBrokenWords: [BlockReport] { blocks.filter { $0.hardBrokenWordCount > 0 } }
+    /// The identifiers of the groups whose members do not all sit on one page: groups too tall for any page.
+    public var splitGroups: [String] {
+        var pages: [String: Set<Int>] = [:]
+        var order: [String] = []
+        for block in blocks {
+            guard let group = block.groupID else { continue }
+            if pages[group] == nil { order.append(group) }
+            pages[group, default: []].formUnion(block.pages)
+        }
+        return order.filter { (pages[$0]?.count ?? 0) > 1 }
+    }
+    /// The card grids, with the columns each used.
+    public var cardGrids: [BlockReport] { blocks.filter { $0.kind == "cardGrid" } }
     /// The blocks that appear on more than one page.
     public var splitBlocks: [BlockReport] { blocks.filter { $0.pages.count > 1 } }
 }

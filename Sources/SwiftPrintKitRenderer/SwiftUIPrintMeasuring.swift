@@ -172,6 +172,8 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
             }
         case .fixedPage(let page):
             return measureFixedPage(page, part: part)
+        case .cardGrid, .masthead, .group:
+            return PrintSize(width: 0, height: 0)
         }
     }
 

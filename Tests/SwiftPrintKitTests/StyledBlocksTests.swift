@@ -12,6 +12,23 @@ private func cards(_ count: Int, prefix: String = "Card") -> [PrintCard] {
     (0..<count).map { PrintCard(label: "#\($0)", title: "\(prefix) \($0)", chip: PrintChip("Open", tone: .emphasis), footer: "Builds on X") }
 }
 
+/// Records which cards a paginator asks about, and with how many columns pinned.
+@MainActor
+private final class CardRecorder: PrintMeasuring {
+    var elements: [Int] = []
+    var pinned: Set<Int> = []
+
+    nonisolated func measure(_ block: PrintBlock, part: BlockPart, width: Double) -> PrintSize {
+        MainActor.assumeIsolated {
+            if case .cardGrid(let grid) = block, case .element(let index) = part {
+                elements.append(index)
+                pinned.insert(grid.pinnedColumns ?? -1)
+            }
+            return PrintSize(width: width, height: 40)
+        }
+    }
+}
+
 extension AllTests {
     @Suite("Paper classes")
     struct PaperClassTests {
@@ -31,8 +48,8 @@ extension AllTests {
         /// Content width, paper class and the columns that must come out, for a grid asking 2/3/4 with 150 pt cards and a 16 pt gutter.
         @Test("The count is the class's request limited by what the width holds, never below one",
               arguments: [
-                  (300.0, PaperClass.standard, 1), (400.0, .standard, 2), (500.0, .standard, 3), (700.0, .standard, 3),
-                  (700.0, .large, 4), (1100.0, .large, 4), (330.0, .large, 1), (340.0, .large, 2), (400.0, .compact, 2),
+                  (300.0, PaperClass.standard, 1), (315.0, .standard, 1), (316.0, .standard, 2), (400.0, .standard, 2), (500.0, .standard, 3), (700.0, .standard, 3),
+                  (700.0, .large, 4), (1100.0, .large, 4), (340.0, .large, 2), (400.0, .compact, 2),
                   (900.0, .compact, 2), (0.0, .standard, 1), (-50.0, .standard, 1), (Double.nan, .standard, 1),
               ])
         func count(width: Double, paperClass: PaperClass, expected: Int) {
@@ -71,9 +88,9 @@ extension AllTests {
         func rowsInOrder(paper: PaperSize) throws {
             let paper = bare(paper)
             let grid = PrintCardGrid(id: "g", cards: cards(12))
-            // 150-point cards: Letter portrait has 612 pt of width and holds 3 columns; 4 rows of 150 pt are 600 pt, so 792 fits all of
-            // them in portrait; landscape is 612 tall and holds 4 rows of 150 only with the 8 pt gaps (600 + 24 > 612): 3 + 1 rows.
-            let result = try plan(grid, paper: paper, heights: Array(repeating: 150, count: 12))
+            // 160-point cards, three to a row, four rows: 640 pt. Portrait is 792 tall and holds them all; landscape is 612 tall and
+            // holds three rows, then one on the next page.
+            let result = try plan(grid, paper: paper, heights: Array(repeating: 160, count: 12))
             let placements = Fixtures.placements(result, block: "g")
             #expect(placements.allSatisfy { $0.cardColumns == 3 })
             #expect(placements.allSatisfy { $0.elements.lowerBound % 3 == 0 }, "a slice starts at the first card of a row")
@@ -105,12 +122,12 @@ extension AllTests {
 
         @Test("A card is never split: a row that does not fit the page moves whole to the next")
         func noSplitCard() throws {
-            let grid = PrintCardGrid(id: "g", cards: cards(6), columns: PrintCardColumns(all: 3))
-            // Content is 400 pt tall; rows of 250 pt: one per page.
-            let result = try plan(grid, paper: square.with(margins: PageMargins(all: 0)), heights: Array(repeating: 250, count: 6))
+            let grid = PrintCardGrid(id: "g", cards: cards(4), columns: PrintCardColumns(all: 2))
+            // Content is 400 pt wide and tall: two columns fit, and rows of 250 pt take one page each.
+            let result = try plan(grid, paper: square, heights: Array(repeating: 250, count: 4))
             let placements = Fixtures.placements(result, block: "g")
             #expect(result.pages.count == 2)
-            #expect(placements.map(\.elements) == [0..<3, 3..<6])
+            #expect(placements.map(\.elements) == [0..<2, 2..<4])
             #expect(placements.allSatisfy { $0.height == 250 })
         }
 
@@ -118,11 +135,9 @@ extension AllTests {
         func tooTall() {
             let grid = PrintCardGrid(id: "g", cards: cards(3))
             let failure = Fixtures.failure { try plan(grid, paper: square, heights: [900, 10, 10]) }
-            guard case .cannotFit(let block, _) = failure else {
-                Issue.record("expected cannotFit, got \(String(describing: failure))")
-                return
-            }
-            #expect(block.contains("g"))
+            var named = ""
+            if case .cannotFit(let block, _) = failure { named = block }
+            #expect(named.contains("g"), "expected cannotFit naming the grid, got \(String(describing: failure))")
         }
 
         @Test("Narrow paper with a single-column fallback gives one card per row")
@@ -142,8 +157,8 @@ extension AllTests {
             let narrow = PaperSize(name: "Narrow", width: 220, height: 300, margins: PageMargins(all: 0))
             let result = try plan(grid, paper: narrow)
             let placements = Fixtures.placements(result, block: "g")
-            #expect(placements.allSatisfy(\.isTableFallback))
-            #expect(placements.allSatisfy(\.includesHeader), "a table slice repeats its header")
+            #expect(placements.allSatisfy { $0.isTableFallback })
+            #expect(placements.allSatisfy { $0.includesHeader }, "a table slice repeats its header")
             #expect(placements.flatMap { Array($0.elements) } == Array(0..<30), "every card is a row, in order")
             let report = try #require(result.report.blocks.first { $0.blockID == "g" })
             #expect(report.usedTableFallback)
@@ -173,21 +188,10 @@ extension AllTests {
             #expect(Fixtures.placements(result, block: "g").isEmpty)
         }
 
+        @MainActor
         @Test("The measurer is asked for each card, once, at the width of the page and with the columns pinned")
         func measuredPerCard() throws {
-            final class Recorder: PrintMeasuring, @unchecked Sendable {
-                // Justification: single-threaded test double
-                var elements: [Int] = []
-                var pinned: Set<Int> = []
-                func measure(_ block: PrintBlock, part: BlockPart, width: Double) -> PrintSize {
-                    if case .cardGrid(let grid) = block, case .element(let index) = part {
-                        elements.append(index)
-                        pinned.insert(grid.pinnedColumns ?? -1)
-                    }
-                    return PrintSize(width: width, height: 40)
-                }
-            }
-            let recorder = Recorder()
+            let recorder = CardRecorder()
             let grid = PrintCardGrid(id: "g", cards: cards(7))
             _ = try Paginator(measuring: recorder).paginate(Fixtures.document(.cardGrid(grid)), on: bare(.usLetter))
             #expect(recorder.elements.sorted() == Array(0..<7))
@@ -253,10 +257,9 @@ extension AllTests {
             measuring.mastheadHeight = 5_000
             let document = Fixtures.document(.masthead(PrintMasthead(id: "m", title: "T")))
             let failure = Fixtures.failure { try Fixtures.paginator(measuring).paginate(document, on: .usLetter) }
-            guard case .cannotFit = failure else {
-                Issue.record("expected cannotFit, got \(String(describing: failure))")
-                return
-            }
+            var refused = false
+            if case .cannotFit = failure { refused = true }
+            #expect(refused, "expected cannotFit, got \(String(describing: failure))")
         }
     }
 
@@ -338,12 +341,9 @@ extension AllTests {
             #expect(section.placements.contains { $0.blockID == "a.h" }, "the section heading sits with the group, not alone on page 1")
         }
 
-        @Test("Keep with next: a paragraph's last element goes to the next page with the key-values it introduces")
-        func keepWithNext() throws {
+        @Test("Keep with next changes nothing when everything fits one page")
+        func keepWithNextWhenItFits() throws {
             let measuring = measuring(fill: 70)
-            // After the filler (70) + gap 8 there is 122 pt: the paragraph (2 x 14 = 28) fits, ending at 106, but the pairs (2 x 16 = 32
-            // plus a gap 8) would end at 146: they fit too, so make them four pairs (64): 106 + 8 + 16 (first pair) = 130 > 122? use a bigger
-            // paragraph to be sure.
             func make(keep: Bool) -> PrintDocument {
                 Fixtures.document(
                     filler(70),
@@ -352,15 +352,8 @@ extension AllTests {
             }
             let plain = try Fixtures.paginator(measuring).paginate(make(keep: false), on: page)
             let kept = try Fixtures.paginator(measuring).paginate(make(keep: true), on: page)
-            let plainLast = try #require(Fixtures.placements(plain, block: "p").last)
-            let keptLast = try #require(Fixtures.placements(kept, block: "p").last)
-            let keptFirstPair = try #require(Fixtures.placements(kept, block: "kv").first)
-            // Plain: the four paragraphs (56 + 0 gaps) end at 70 + 8 + 56 = 134; the first pair needs 8 + 16 = 24 more = 158 <= 200: all on page 1.
-            #expect(Fixtures.placements(plain, block: "p").count == 1)
-            #expect(plain.pages.count == 1, "everything fits one page, so keeping changes nothing")
-            #expect(kept.pages.count == 1)
-            #expect(keptLast.elements == plainLast.elements)
-            #expect(keptFirstPair.elements.lowerBound == 0)
+            #expect(plain.pages.count == 1)
+            #expect(kept.pages == plain.pages)
         }
 
         @Test("Keep with next moves the last element when the pair does not fit, and degrades when the pair fits no page")

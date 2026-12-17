@@ -133,6 +133,8 @@ struct PrintSliceView: View {
                 if let payload = page.payload as? PrintViewPayload {
                     FixedPageBody(payload: payload, range: placement.elements.clamped(to: 0..<payload.segmentCount))
                 }
+            case .cardGrid, .masthead, .group:
+                EmptyView()
             }
         }
     }

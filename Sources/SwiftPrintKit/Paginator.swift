@@ -189,8 +189,22 @@ struct PlannedBlock {
     var layoutWidth: Double = 0
     /// The height of one line of the block's prose, unscaled; 0 when the block has no split paragraph.
     var lineHeight: Double = 0
+    /// For a block inside a ``PrintGroup``: its index in the group's flattened members, and the group's identifier.
+    var memberIndex: Int?
+    var groupID: String?
+    /// On the first non-empty member of a group: how many planned entries, from this one, belong to the group. 0 elsewhere.
+    var groupSpan = 0
+    /// Whether the block's last element stays with the first slice of the block after it, and how tall that slice is.
+    var keepWithNext = false
+    var followerMinimum: Double?
+    /// For a card grid: the columns, the number of cards (`elements` are rows of cards), and whether it is drawn as a table.
+    var cardColumns = 0
+    var cardCount = 0
+    var isTableFallback = false
 
     var isHeading: Bool { kind == "heading" }
+    /// The height of everything in the block, unsplit: its header and every element.
+    var totalHeight: Double { header + elements.reduce(0, +) }
     /// The smallest slice that may be placed: the header and the first element.
     var minimumChunk: Double { header + (elements.first ?? 0) }
     var isEmpty: Bool { elements.isEmpty && !hasHeader }
@@ -209,20 +223,52 @@ extension Paginator {
                 result.append(planned)
             }
             for (blockIndex, block) in section.blocks.enumerated() {
-                var planned = try planBlock(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
-                planned.startsNewPage = first && !planned.isEmpty
-                if planned.startsNewPage { first = false }
-                result.append(planned)
+                var entries = try planEntries(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
+                Self.markStart(&entries, first: &first)
+                result.append(contentsOf: entries)
             }
         }
         return result
     }
 
-    /// ``plan(_:paper:)`` with a checkpoint after each block. The per-block work is the same function.
+    /// How many planned entries a block becomes: one, or one per member of a group.
+    static func entryCount(_ block: PrintBlock) -> Int {
+        if case .group(let group) = block { return group.flattened.count }
+        return 1
+    }
+
+    /// Marks the first non-empty entry of a block as starting a new page when its section asks for one, and a group's first
+    /// non-empty entry as the start of the group.
+    private static func markStart(_ entries: inout [PlannedBlock], first: inout Bool) {
+        guard let index = entries.firstIndex(where: { !$0.isEmpty }) else { return }
+        if first {
+            entries[index].startsNewPage = true
+            first = false
+        }
+        if entries[index].groupID != nil { entries[index].groupSpan = entries.count - index }
+    }
+
+    /// One block's planned entries: the block itself, or the members of a group, each planned on its own.
+    private func planEntries(_ block: PrintBlock, paper: PaperSize, sectionIndex: Int, blockIndex: Int) throws -> [PlannedBlock] {
+        guard case .group(let group) = block else {
+            return [try planBlock(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)]
+        }
+        return try group.flattened.enumerated().map { member, inner in
+            var planned = try planBlock(inner, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
+            planned.memberIndex = member
+            planned.groupID = group.id
+            return planned
+        }
+    }
+
+    /// ``plan(_:paper:)`` with a checkpoint after each block, each card of a card grid and each member of a group. The per-block work
+    /// is the same function.
     fileprivate nonisolated(nonsending) func planAsync(
         _ document: PrintDocument, paper: PaperSize, progress: (@Sendable (PrintProgress) -> Void)?
     ) async throws -> [PlannedBlock] {
-        let total = document.sections.reduce(0) { $0 + $1.blocks.count + ($1.title.isEmpty ? 0 : 1) }
+        let total = document.sections.reduce(0) { count, section in
+            count + section.blocks.reduce(section.title.isEmpty ? 0 : 1) { $0 + Self.entryCount($1) }
+        }
         var result: [PlannedBlock] = []
         func finished() async throws {
             progress?(PrintProgress(phase: .planning, blocksPlanned: result.count, blockCount: total))
@@ -239,33 +285,124 @@ extension Paginator {
                 try await finished()
             }
             for (blockIndex, block) in section.blocks.enumerated() {
-                var planned = try planBlock(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
-                planned.startsNewPage = first && !planned.isEmpty
-                if planned.startsNewPage { first = false }
-                result.append(planned)
-                try await finished()
+                var entries: [PlannedBlock] = []
+                if case .group(let group) = block {
+                    for (member, inner) in group.flattened.enumerated() {
+                        var planned = try await planBlockAsync(inner, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
+                        planned.memberIndex = member
+                        planned.groupID = group.id
+                        entries.append(planned)
+                        try await Self.checkpoint()
+                    }
+                } else {
+                    entries = [try await planBlockAsync(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)]
+                }
+                Self.markStart(&entries, first: &first)
+                for entry in entries {
+                    result.append(entry)
+                    try await finished()
+                }
             }
         }
         return result
     }
 
-    private func planBlock(_ block: PrintBlock, paper: PaperSize, sectionIndex: Int, blockIndex: Int?) throws -> PlannedBlock {
+    /// ``planBlock(_:paper:sectionIndex:blockIndex:)`` that suspends between the cards of a card grid.
+    private nonisolated(nonsending) func planBlockAsync(
+        _ block: PrintBlock, paper: PaperSize, sectionIndex: Int, blockIndex: Int?
+    ) async throws -> PlannedBlock {
+        guard case .cardGrid(let grid) = block else {
+            return try planBlock(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
+        }
         let label = "\(block.kind) '\(block.id)'"
-        let base = PlannedBlock(
+        let base = Self.base(for: block, sectionIndex: sectionIndex, blockIndex: blockIndex)
+        let layout = cardLayout(grid, paper: paper)
+        guard !layout.asTable else { return try planCardTable(grid, base: base, paper: paper, label: label) }
+        let pinned = PrintBlock.cardGrid(grid.pinned(columns: layout.columns))
+        var heights: [Double] = []
+        for index in grid.cards.indices {
+            heights.append(measuring.measure(pinned, part: .element(index), width: paper.contentWidth).height)
+            try await Self.checkpoint()
+        }
+        return try finishCardGrid(heights, columns: layout.columns, base: base, paper: paper, label: label)
+    }
+
+    private static func base(for block: PrintBlock, sectionIndex: Int, blockIndex: Int?) -> PlannedBlock {
+        PlannedBlock(
             sectionIndex: sectionIndex, blockIndex: blockIndex, id: block.id, kind: block.kind, scale: 1, visibleColumns: [],
             droppedColumns: [], header: 0, hasHeader: false, elements: [], startsNewPage: false)
+    }
+
+    private func planBlock(_ block: PrintBlock, paper: PaperSize, sectionIndex: Int, blockIndex: Int?) throws -> PlannedBlock {
+        let label = "\(block.kind) '\(block.id)'"
+        let base = Self.base(for: block, sectionIndex: sectionIndex, blockIndex: blockIndex)
         switch block {
         case .table(let table):
             return try planTable(table, base: base, paper: paper, label: label)
-        case .heading, .callout:
+        case .heading, .callout, .masthead:
             return try planUnit(block, base: base, paper: paper, label: label, nominal: options.nominalTypeSize)
         case .paragraphs(let value):
-            return try planParagraphs(value, block: block, base: base, paper: paper, label: label)
+            var planned = try planParagraphs(value, block: block, base: base, paper: paper, label: label)
+            planned.keepWithNext = value.keepWithNext
+            return planned
         case .keyValues(let value):
-            return try planFlow(block, count: value.pairs.count, base: base, paper: paper, label: label)
+            var planned = try planFlow(block, count: value.pairs.count, base: base, paper: paper, label: label)
+            planned.keepWithNext = value.keepWithNext
+            return planned
         case .fixedPage(let page):
             return try planFixedPage(page, block: block, base: base, paper: paper, label: label)
+        case .cardGrid(let grid):
+            return try planCardGrid(grid, base: base, paper: paper, label: label)
+        case .group:
+            // A group is expanded into its members before any is planned; a lone group block here has nothing of its own.
+            return base
         }
+    }
+
+    // MARK: Card grids
+
+    /// How a card grid lays out on a paper: its column count, and whether it falls back to a table.
+    private func cardLayout(_ grid: PrintCardGrid, paper: PaperSize) -> (columns: Int, asTable: Bool) {
+        let columns = grid.columnCount(contentWidth: paper.contentWidth, paperClass: paper.paperClass)
+        return (columns, columns == 1 && grid.narrowFallback == .table)
+    }
+
+    private func planCardTable(_ grid: PrintCardGrid, base: PlannedBlock, paper: PaperSize, label: String) throws -> PlannedBlock {
+        var planned = try planTable(grid.asTable(), base: base, paper: paper, label: label)
+        planned.isTableFallback = true
+        return planned
+    }
+
+    private func planCardGrid(_ grid: PrintCardGrid, base: PlannedBlock, paper: PaperSize, label: String) throws -> PlannedBlock {
+        let layout = cardLayout(grid, paper: paper)
+        guard !layout.asTable else { return try planCardTable(grid, base: base, paper: paper, label: label) }
+        let pinned = PrintBlock.cardGrid(grid.pinned(columns: layout.columns))
+        let heights = grid.cards.indices.map { measuring.measure(pinned, part: .element($0), width: paper.contentWidth).height }
+        return try finishCardGrid(heights, columns: layout.columns, base: base, paper: paper, label: label)
+    }
+
+    /// Rows of cards from the cards' heights: a row is its tallest card; a row taller than a page scales within the floor, else the
+    /// grid cannot fit. A card is never split.
+    private func finishCardGrid(
+        _ heights: [Double], columns: Int, base: PlannedBlock, paper: PaperSize, label: String
+    ) throws -> PlannedBlock {
+        var planned = base
+        guard !heights.isEmpty else { return planned }
+        var rows: [Double] = []
+        var start = 0
+        while start < heights.count {
+            let end = min(start + columns, heights.count)
+            rows.append(heights[start..<end].max() ?? 0)
+            start = end
+        }
+        let scale = min(1, heightRatio(rows.max() ?? 0, in: paper.contentHeight))
+        let floor = try options.floorScale(nominal: options.nominalTypeSize)
+        guard scale >= floor - Self.epsilon else { throw PrintError.cannotFit(block: label, minimumScale: scale) }
+        planned.scale = scale
+        planned.elements = rows.map { $0 * scale }
+        planned.cardColumns = columns
+        planned.cardCount = heights.count
+        return planned
     }
 
     /// The scale that fits a width into the content width, never above 1.
@@ -319,9 +456,16 @@ extension Paginator {
     }
 
     static func reduce(_ table: PrintTable, to visible: [Int]) -> PrintTable {
-        PrintTable(
+        var styles: [PrintCellAddress: PrintCellStyle] = [:]
+        if !table.cellStyles.isEmpty {
+            let positions = Dictionary(visible.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            for (address, style) in table.cellStyles {
+                if let position = positions[address.column] { styles[PrintCellAddress(row: address.row, column: position)] = style }
+            }
+        }
+        return PrintTable(
             id: table.id, columns: visible.map { table.columns[$0] },
-            rows: table.rows.map { row in visible.map { row[$0] } })
+            rows: table.rows.map { row in visible.map { row[$0] } }, cellStyles: styles)
     }
 
     /// The droppable visible column with the lowest priority; the rightmost among equals. `nil` when only required columns
@@ -513,17 +657,8 @@ extension Paginator {
         var breakBeforeNext = false
         for (index, block) in planned.enumerated() {
             if block.isEmpty { continue }
-            if block.startsNewPage { layout.newPage() }
-            if block.isHeading {
-                if try keepHeadingWithNext(at: index, of: planned, layout: &layout) {
-                    isolated.insert(index)
-                    breakBeforeNext = true
-                }
-            } else if breakBeforeNext {
-                layout.newPage()
-                breakBeforeNext = false
-            }
-            try placeFlow(block, into: &layout)
+            try prepare(index, of: planned, layout: &layout, isolated: &isolated, breakBeforeNext: &breakBeforeNext)
+            try placeFlow(Self.withFollower(block, at: index, of: planned), into: &layout)
         }
         return isolated
     }
@@ -534,20 +669,60 @@ extension Paginator {
         var breakBeforeNext = false
         for (index, block) in planned.enumerated() {
             if block.isEmpty { continue }
-            if block.startsNewPage { layout.newPage() }
-            if block.isHeading {
-                if try keepHeadingWithNext(at: index, of: planned, layout: &layout) {
-                    isolated.insert(index)
-                    breakBeforeNext = true
-                }
-            } else if breakBeforeNext {
-                layout.newPage()
-                breakBeforeNext = false
-            }
-            try await placeFlowAsync(block, into: &layout)
+            try prepare(index, of: planned, layout: &layout, isolated: &isolated, breakBeforeNext: &breakBeforeNext)
+            try await placeFlowAsync(Self.withFollower(block, at: index, of: planned), into: &layout)
             try await Self.checkpoint()
         }
         return isolated
+    }
+
+    /// What happens before a block is placed: a section's fresh page, the room a group needs, the room a heading needs.
+    private func prepare(
+        _ index: Int, of planned: [PlannedBlock], layout: inout PageLayout, isolated: inout Set<Int>, breakBeforeNext: inout Bool
+    ) throws {
+        let block = planned[index]
+        if block.startsNewPage { layout.newPage() }
+        if block.groupSpan > 0, keepGroupTogether(at: index, of: planned, layout: &layout) {
+            // The group's room is made; a page break owed by a heading just before it has been taken.
+            breakBeforeNext = false
+        }
+        if block.isHeading {
+            if try keepHeadingWithNext(at: index, of: planned, layout: &layout) {
+                isolated.insert(index)
+                breakBeforeNext = true
+            }
+        } else if breakBeforeNext {
+            layout.newPage()
+            breakBeforeNext = false
+        }
+    }
+
+    /// The height a group needs on one page, or `nil` when it cannot be kept whole: it is taller than a page, or a member is a
+    /// paragraph that must itself be split.
+    private func groupKeepHeight(at index: Int, of planned: [PlannedBlock], contentHeight: Double, spacing: Double) -> Double? {
+        let members = planned[index..<min(planned.count, index + planned[index].groupSpan)].filter { !$0.isEmpty }
+        guard !members.isEmpty, members.allSatisfy({ $0.splitText.isEmpty }) else { return nil }
+        let total = members.reduce(0.0) { $0 + $1.totalHeight } + spacing * Double(members.count - 1)
+        return total <= contentHeight + Self.epsilon ? total : nil
+    }
+
+    /// Starts a fresh page when a group that fits a page does not fit the room left. Returns whether the group is kept whole.
+    private func keepGroupTogether(at index: Int, of planned: [PlannedBlock], layout: inout PageLayout) -> Bool {
+        guard let total = groupKeepHeight(at: index, of: planned, contentHeight: layout.contentHeight, spacing: layout.spacing) else {
+            return false
+        }
+        if total > layout.available + Self.epsilon { layout.newPage() }
+        return true
+    }
+
+    /// The block with the height of the first slice of the block after it, when it is to be kept with that one.
+    private static func withFollower(_ block: PlannedBlock, at index: Int, of planned: [PlannedBlock]) -> PlannedBlock {
+        guard block.keepWithNext, block.splitText.isEmpty else { return block }
+        var copy = block
+        var cursor = index + 1
+        while cursor < planned.count, planned[cursor].isEmpty { cursor += 1 }
+        if cursor < planned.count, !planned[cursor].startsNewPage { copy.followerMinimum = planned[cursor].minimumChunk }
+        return copy
     }
 
     /// Makes room for a run of headings and the first piece of whatever follows them, or starts a fresh page.
@@ -557,13 +732,22 @@ extension Paginator {
     private func keepHeadingWithNext(at index: Int, of planned: [PlannedBlock], layout: inout PageLayout) throws -> Bool {
         var need = 0.0
         var cursor = index
-        // The run of headings starting here, then the first non-empty block after them.
+        // The run of headings starting here, then the first non-empty block after them. A group after the run makes its own room.
         while cursor < planned.count, planned[cursor].isHeading || planned[cursor].isEmpty {
+            if cursor > index, planned[cursor].groupSpan > 0 { break }
             if !planned[cursor].isEmpty { need += (need > 0 ? layout.spacing : 0) + planned[cursor].minimumChunk }
             cursor += 1
         }
         let headingsOnly = need
-        if cursor < planned.count, !planned[cursor].startsNewPage { need += layout.spacing + planned[cursor].minimumChunk }
+        if cursor < planned.count, !planned[cursor].startsNewPage {
+            var follower = planned[cursor].minimumChunk
+            if cursor > index, planned[cursor].groupSpan > 0,
+                let whole = groupKeepHeight(at: cursor, of: planned, contentHeight: layout.contentHeight, spacing: layout.spacing)
+            {
+                follower = whole
+            }
+            need += layout.spacing + follower
+        }
         if need > layout.contentHeight + Self.epsilon {
             // The block needs a page of its own. The headings may stand alone, but only if they fit a page themselves.
             if headingsOnly > layout.contentHeight + Self.epsilon {
@@ -635,6 +819,19 @@ extension Paginator {
             height += block.elements[next + count]
             count += 1
         }
+        if let follower = block.followerMinimum, count > 0, next + count == block.elements.count, !layout.isEmpty,
+            height + layout.spacing + follower > available + Self.epsilon,
+            block.elements[next + count - 1] + layout.spacing + follower <= layout.contentHeight + Self.epsilon
+        {
+            // The last element would end this page without the block that follows it, and the two fit a page together: leave the
+            // last element for the next page. When the pair fits no page, nothing is gained by moving, and the blocks flow as they are.
+            count -= 1
+            height -= block.elements[next + count]
+            if count == 0 {
+                layout.newPage()
+                return .more
+            }
+        }
         let headerOnly = block.elements.isEmpty && block.hasHeader && block.header <= available + Self.epsilon
         if count == 0, let text = block.splitText[next] {
             return .splitParagraph(text: text, element: next, continuation: cursor.continuation)
@@ -654,10 +851,24 @@ extension Paginator {
             layout.newPage()
             return .more
         }
+        return try placeSlice(block, cursor: &cursor, layout: &layout, count: count, height: height)
+    }
+
+    /// Adds the slice of `count` elements at the cursor to the page.
+    private func placeSlice(
+        _ block: PlannedBlock, cursor: inout FlowCursor, layout: inout PageLayout, count: Int, height: Double
+    ) throws -> FlowStep {
+        let next = cursor.next
+        // A card grid's elements are rows of cards; a placement names the cards.
+        var elements = next..<(next + count)
+        if block.cardColumns > 0 {
+            elements = (next * block.cardColumns)..<min((next + count) * block.cardColumns, block.cardCount)
+        }
         try layout.add(PrintPlacement(
-            sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
-            elements: next..<(next + count), includesHeader: block.hasHeader, isContinuation: cursor.continuation,
-            scale: block.scale, visibleColumns: block.visibleColumns, y: 0, height: height))
+            sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, memberIndex: block.memberIndex, blockID: block.id,
+            kind: block.kind, elements: elements, includesHeader: block.hasHeader, isContinuation: cursor.continuation,
+            scale: block.scale, visibleColumns: block.visibleColumns, y: 0, height: height, cardColumns: block.cardColumns,
+            isTableFallback: block.isTableFallback))
         cursor.next += count
         cursor.continuation = true
         return .more
@@ -702,8 +913,8 @@ extension Paginator {
         }
         let height = chunker.height(start, chunk.end) * block.scale + marker
         try layout.add(PrintPlacement(
-            sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
-            elements: element..<(element + 1), includesHeader: false, isContinuation: continuation || start > 0,
+            sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, memberIndex: block.memberIndex, blockID: block.id,
+            kind: block.kind, elements: element..<(element + 1), includesHeader: false, isContinuation: continuation || start > 0,
             scale: block.scale, visibleColumns: [], y: 0, height: height, textRange: start..<chunk.end,
             continuationMarkerHeight: marker, endsMidWord: chunk.endsMidWord))
         start = chunk.end
@@ -714,16 +925,17 @@ extension Paginator {
         _ planned: [PlannedBlock], pages: [PrintPage], paper: PaperSize, isolated: Set<Int>
     ) -> PrintReport {
         let blocks = planned.enumerated().map { index, block -> BlockReport in
-            let numbers = pages.filter { page in
-                page.placements.contains { $0.sectionIndex == block.sectionIndex && $0.blockIndex == block.blockIndex }
-            }.map(\.number)
-            let pieces = pages.flatMap(\.placements).filter {
-                $0.sectionIndex == block.sectionIndex && $0.blockIndex == block.blockIndex && $0.textRange != nil
+            func isBlock(_ placement: PrintPlacement) -> Bool {
+                placement.sectionIndex == block.sectionIndex && placement.blockIndex == block.blockIndex
+                    && placement.memberIndex == block.memberIndex
             }
+            let numbers = pages.filter { page in page.placements.contains(where: isBlock) }.map(\.number)
+            let pieces = pages.flatMap(\.placements).filter { isBlock($0) && $0.textRange != nil }
             return BlockReport(
                 blockID: block.id, kind: block.kind, scale: block.scale, droppedColumns: block.droppedColumns, pages: numbers,
                 isolatedHeading: isolated.contains(index), splitParagraphCount: Set(pieces.flatMap { $0.elements }).count,
-                hardBrokenWordCount: pieces.filter(\.endsMidWord).count)
+                hardBrokenWordCount: pieces.filter(\.endsMidWord).count, cardColumns: block.cardColumns,
+                usedTableFallback: block.isTableFallback, groupID: block.groupID)
         }
         return PrintReport(paper: paper, pageCount: pages.count, blocks: blocks)
     }

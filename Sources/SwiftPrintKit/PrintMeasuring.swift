@@ -44,6 +44,8 @@ public protocol PrintMeasuring: Sendable {
 ///   `headerHeight` tall and each row `rowHeight`.
 /// - Prose and callout text wrap at `characterWidth` per character and cost `lineHeight` per line.
 /// - A key-value pair is `pairHeight` tall.
+/// - A card is `cardChrome` tall plus its title's text height at the card's width; a masthead is `mastheadHeight`; a group is never
+///   measured (its members are).
 /// - A fixed page is `fixedPageSize` (or the entry in `pageSizes`); its segments split the height evenly.
 ///
 /// Any element height can be overridden by block identifier in `elementHeights`, and any block's whole size by `wholeSizes`.
@@ -62,6 +64,10 @@ public struct FixedPrintMeasuring: PrintMeasuring {
     public var lineHeight: Double
     /// The width of a column with no `widthHint`.
     public var defaultColumnWidth: Double
+    /// The height of a card besides its title: rule, label, padding and footer.
+    public var cardChrome: Double
+    /// The height of a masthead.
+    public var mastheadHeight: Double
     /// The size of a fixed page with no entry in `pageSizes`.
     public var fixedPageSize: PrintSize
     /// Per-block element heights, keyed by block identifier: row, paragraph, pair or segment heights, in order.
@@ -78,6 +84,8 @@ public struct FixedPrintMeasuring: PrintMeasuring {
         characterWidth: Double = 6,
         lineHeight: Double = 14,
         defaultColumnWidth: Double = 80,
+        cardChrome: Double = 40,
+        mastheadHeight: Double = 96,
         fixedPageSize: PrintSize = PrintSize(width: 500, height: 400),
         elementHeights: [String: [Double]] = [:],
         wholeSizes: [String: PrintSize] = [:]
@@ -89,6 +97,8 @@ public struct FixedPrintMeasuring: PrintMeasuring {
         self.characterWidth = characterWidth
         self.lineHeight = lineHeight
         self.defaultColumnWidth = defaultColumnWidth
+        self.cardChrome = cardChrome
+        self.mastheadHeight = mastheadHeight
         self.fixedPageSize = fixedPageSize
         self.elementHeights = elementHeights
         self.wholeSizes = wholeSizes
@@ -112,6 +122,37 @@ public struct FixedPrintMeasuring: PrintMeasuring {
             return PrintSize(width: width, height: textHeight(value.text, width: width))
         case .fixedPage(let value):
             return measureFixedPage(value, part: part)
+        case .cardGrid(let grid):
+            return measureCards(grid, part: part, width: width)
+        case .masthead(let value):
+            return PrintSize(width: width, height: wholeSizes[value.id]?.height ?? mastheadHeight)
+        case .group:
+            return PrintSize(width: width, height: 0)
+        }
+    }
+
+    private func measureCards(_ grid: PrintCardGrid, part: BlockPart, width: Double) -> PrintSize {
+        let columns = max(1, grid.pinnedColumns ?? 1)
+        let cardWidth = grid.cardWidth(contentWidth: width, columns: columns)
+        func height(_ index: Int) -> Double {
+            if let pinned = elementHeights[grid.id]?[safe: index] { return pinned }
+            guard grid.cards.indices.contains(index) else { return 0 }
+            return cardChrome + textHeight(grid.cards[index].title, width: max(cardWidth - 16, 1))
+        }
+        switch part {
+        case .header:
+            return PrintSize(width: width, height: 0)
+        case .element(let index):
+            return PrintSize(width: cardWidth, height: height(index))
+        case .whole:
+            var total = 0.0
+            var row = 0
+            while row < grid.cards.count {
+                let end = min(row + columns, grid.cards.count)
+                total += (row..<end).map(height).max() ?? 0
+                row = end
+            }
+            return PrintSize(width: width, height: total)
         }
     }
 

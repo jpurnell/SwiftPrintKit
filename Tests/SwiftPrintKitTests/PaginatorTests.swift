@@ -594,7 +594,8 @@ extension AllTests {
 
         static func elementCount(_ block: PrintBlock) -> Int {
             switch block {
-            case .heading, .callout, .fixedPage: 1
+            case .heading, .callout, .fixedPage, .masthead, .group: 1
+            case .cardGrid(let grid): grid.cards.count
             case .table(let table): table.rows.count
             case .paragraphs(let value): value.paragraphs.count
             case .keyValues(let value): value.pairs.count
