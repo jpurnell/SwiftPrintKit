@@ -133,7 +133,11 @@ struct PrintSliceView: View {
                 if let payload = page.payload as? PrintViewPayload {
                     FixedPageBody(payload: payload, range: placement.elements.clamped(to: 0..<payload.segmentCount))
                 }
-            case .cardGrid, .masthead, .group:
+            case .cardGrid(let grid):
+                cardSlice(grid)
+            case .masthead(let masthead):
+                MastheadView(masthead: masthead, style: style, width: contentWidth)
+            case .group:
                 EmptyView()
             }
         }
@@ -150,10 +154,44 @@ struct PrintSliceView: View {
             ForEach(clamped(placement.elements, count: reduced.rows.count), id: \.self) { index in
                 TableRowView(
                     cells: reduced.rows[index], widths: geometry.columnWidths, style: style, isHeader: false,
-                    shaded: index % 2 == 1)
+                    shaded: index % 2 == 1, cellStyles: Self.styles(in: reduced, row: index))
             }
         }
         .frame(width: geometry.width, alignment: .topLeading)
+    }
+
+    /// A card grid's slice: whole rows of cards, or (on a narrow sheet with a table fallback) the cards as table rows.
+    @ViewBuilder private func cardSlice(_ grid: PrintCardGrid) -> some View {
+        if placement.isTableFallback {
+            tableSlice(grid.asTable())
+        } else {
+            let columns = max(1, placement.cardColumns)
+            let cardWidth = grid.cardWidth(contentWidth: contentWidth, columns: columns)
+            let heights = measuring.cardHeights(grid, columns: columns, width: contentWidth)
+            let firstRow = placement.elements.lowerBound / columns
+            let lastRow = max(firstRow, (placement.elements.upperBound - 1) / columns)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(firstRow...lastRow), id: \.self) { row in
+                    let start = row * columns
+                    let end = min(start + columns, grid.cards.count)
+                    if start < end {
+                        CardRowView(
+                            cards: Array(grid.cards[start..<end]), columns: columns, style: style, cardWidth: cardWidth,
+                            gutter: grid.gutter, height: (start..<end).map { heights.indices.contains($0) ? heights[$0] : 0 }.max() ?? 0)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The styles of one row's cells, by column.
+    static func styles(in table: PrintTable, row: Int) -> [Int: PrintCellStyle] {
+        guard !table.cellStyles.isEmpty else { return [:] }
+        var result: [Int: PrintCellStyle] = [:]
+        for column in table.columns.indices {
+            if let style = table.cellStyles[PrintCellAddress(row: row, column: column)] { result[column] = style }
+        }
+        return result
     }
 
     private var block: PrintBlock? {
@@ -162,7 +200,11 @@ struct PrintSliceView: View {
         guard let blockIndex = placement.blockIndex else {
             return .heading(PrintHeading(id: placement.blockID, text: section.title, level: 1))
         }
-        return section.blocks.indices.contains(blockIndex) ? section.blocks[blockIndex] : nil
+        guard section.blocks.indices.contains(blockIndex) else { return nil }
+        let block = section.blocks[blockIndex]
+        guard let member = placement.memberIndex, case .group(let group) = block else { return block }
+        let members = group.flattened
+        return members.indices.contains(member) ? members[member] : nil
     }
 
     /// The text of one paragraph as drawn: all of it, or a chunk of it without the white space it ends in (the paginator measured
@@ -179,10 +221,7 @@ struct PrintSliceView: View {
     }
 
     static func reduce(_ table: PrintTable, to visible: [Int]) -> PrintTable {
-        let columns = visible.filter { table.columns.indices.contains($0) }
-        return PrintTable(
-            id: table.id, columns: columns.map { table.columns[$0] },
-            rows: table.rows.map { row in columns.compactMap { row.indices.contains($0) ? row[$0] : nil } })
+        table.keeping(columns: visible)
     }
 }
 #endif

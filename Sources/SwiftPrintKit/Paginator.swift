@@ -456,16 +456,7 @@ extension Paginator {
     }
 
     static func reduce(_ table: PrintTable, to visible: [Int]) -> PrintTable {
-        var styles: [PrintCellAddress: PrintCellStyle] = [:]
-        if !table.cellStyles.isEmpty {
-            let positions = Dictionary(visible.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-            for (address, style) in table.cellStyles {
-                if let position = positions[address.column] { styles[PrintCellAddress(row: address.row, column: position)] = style }
-            }
-        }
-        return PrintTable(
-            id: table.id, columns: visible.map { table.columns[$0] },
-            rows: table.rows.map { row in visible.map { row[$0] } }, cellStyles: styles)
+        table.keeping(columns: visible)
     }
 
     /// The droppable visible column with the lowest priority; the rightmost among equals. `nil` when only required columns
@@ -747,6 +738,12 @@ extension Paginator {
                 follower = whole
             }
             need += layout.spacing + follower
+            // A single element kept with the block after it moves whole when the pair does not fit: the heading goes with it.
+            if planned[cursor].keepWithNext, planned[cursor].elements.count == 1, planned[cursor].splitText.isEmpty {
+                var after = cursor + 1
+                while after < planned.count, planned[after].isEmpty { after += 1 }
+                if after < planned.count, !planned[after].startsNewPage { need += layout.spacing + planned[after].minimumChunk }
+            }
         }
         if need > layout.contentHeight + Self.epsilon {
             // The block needs a page of its own. The headings may stand alone, but only if they fit a page themselves.

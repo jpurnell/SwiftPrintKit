@@ -88,12 +88,13 @@ public struct PDFExporter: Sendable {
     ///
     /// - Parameters:
     ///   - style: How pages look.
-    ///   - options: Pagination options. `nil` uses the defaults with the nominal type size set to the style's body size, so
-    ///     the legibility floor is taken against the type the page actually uses.
+    ///   - options: Pagination options. `nil` uses the defaults with the nominal type size set to the smallest type the style sets in
+    ///     content (``PrintStyle/smallestContentSize``: the body, or the label role's size), so the legibility floor is taken against
+    ///     the type the page actually uses and no label is ever scaled below 8 pt.
     ///   - notesDroppedColumns: Whether to print a note under a table that lost columns.
     public init(style: PrintStyle = .standard, options: PaginationOptions? = nil, notesDroppedColumns: Bool = true) {
         self.style = style
-        self.options = options ?? PaginationOptions(nominalTypeSize: style.bodySize)
+        self.options = options ?? PaginationOptions(nominalTypeSize: style.smallestContentSize)
         self.notesDroppedColumns = notesDroppedColumns
     }
 
@@ -224,14 +225,29 @@ public struct PDFExporter: Sendable {
     /// The document with a note block after each table that lost columns, naming them.
     private static func addingDroppedColumnNotes(to document: PrintDocument, dropped: [BlockReport]) -> PrintDocument {
         let lost = Dictionary(dropped.map { ($0.blockID, $0.droppedColumns) }, uniquingKeysWith: { first, _ in first })
+        func note(for id: String) -> PrintBlock? {
+            guard let columns = lost[id], !columns.isEmpty else { return nil }
+            let text = "Not shown at this paper size: \(columns.joined(separator: ", ")). Use a wider page or landscape to print them."
+            return .callout(PrintCallout(id: "\(id)#dropped-columns", text: text, severity: .note))
+        }
+        /// A table, or a card grid drawn as a table, followed by its note; a group's members get theirs inside the group.
+        func noted(_ block: PrintBlock) -> [PrintBlock] {
+            switch block {
+            case .table(let table):
+                return [block] + (note(for: table.id).map { [$0] } ?? [])
+            case .cardGrid(let grid):
+                return [block] + (note(for: grid.id).map { [$0] } ?? [])
+            case .group(var group):
+                group.blocks = group.blocks.flatMap(noted)
+                return [.group(group)]
+            default:
+                return [block]
+            }
+        }
         var result = document
         result.sections = document.sections.map { section in
             var copy = section
-            copy.blocks = section.blocks.flatMap { block -> [PrintBlock] in
-                guard case .table(let table) = block, let columns = lost[table.id], !columns.isEmpty else { return [block] }
-                let text = "Not shown at this paper size: \(columns.joined(separator: ", ")). Use a wider page or landscape to print them."
-                return [block, .callout(PrintCallout(id: "\(table.id)#dropped-columns", text: text, severity: .note))]
-            }
+            copy.blocks = section.blocks.flatMap(noted)
             return copy
         }
         return result
@@ -239,7 +255,11 @@ public struct PDFExporter: Sendable {
 
     private static func validatePayloads(_ document: PrintDocument) throws {
         for section in document.sections {
-            for case .fixedPage(let page) in section.blocks {
+            let members = section.blocks.flatMap { block -> [PrintBlock] in
+                if case .group(let group) = block { return group.flattened }
+                return [block]
+            }
+            for case .fixedPage(let page) in members {
                 guard let payload = page.payload as? PrintViewPayload else {
                     throw PrintError.renderFailed("fixed page '\(page.id)' does not carry a PrintViewPayload")
                 }

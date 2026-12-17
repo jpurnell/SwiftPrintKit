@@ -166,6 +166,24 @@ public struct PrintTable: Sendable {
     }
 }
 
+extension PrintTable {
+    /// This table with only the columns at `visible` (indices into ``columns``, in the order given), each cell style moved to its column's
+    /// new position and a style on a dropped column gone with it. An index that is not a column is ignored.
+    public func keeping(columns visible: [Int]) -> PrintTable {
+        let kept = visible.filter { columns.indices.contains($0) }
+        var styles: [PrintCellAddress: PrintCellStyle] = [:]
+        if !cellStyles.isEmpty {
+            let positions = Dictionary(kept.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            for (address, style) in cellStyles {
+                if let position = positions[address.column] { styles[PrintCellAddress(row: address.row, column: position)] = style }
+            }
+        }
+        return PrintTable(
+            id: id, columns: kept.map { columns[$0] },
+            rows: rows.map { row in kept.compactMap { row.indices.contains($0) ? row[$0] : nil } }, cellStyles: styles)
+    }
+}
+
 /// A paragraphs block.
 public struct PrintParagraphs: Sendable {
     /// The block's identifier.

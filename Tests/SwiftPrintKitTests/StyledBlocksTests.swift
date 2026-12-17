@@ -387,6 +387,25 @@ extension AllTests {
             #expect(Fixtures.placements(degraded, block: "kv").flatMap { Array($0.elements) } == [0, 1, 2])
         }
 
+        @Test("A heading is not stranded above a kept paragraph that moves on with the block it introduces")
+        func headingFollowsKeptParagraph() throws {
+            let measuring = measuring(fill: 100)
+            let document = PrintDocument(title: "T", sections: [
+                PrintSection(id: "f", title: "", blocks: [filler(100)]),
+                PrintSection(id: "s", title: "Section", blocks: [
+                    .paragraphs(PrintParagraphs(id: "p", paragraphs: ["Intro"], keepWithNext: true)),
+                    .keyValues(PrintKeyValues(id: "kv", pairs: [PrintKeyValue(key: "k", value: "v")])),
+                ]),
+            ])
+            var tight = measuring
+            tight.elementHeights["kv"] = [60]
+            tight.elementHeights["p"] = [30]
+            // 100 + 8 + heading 24 + 8 + 30 = 170; the pair (8 + 60) would end at 238: the paragraph moves, so the heading must too.
+            let plan = try Fixtures.paginator(tight).paginate(document, on: page)
+            let headingPage = try #require(plan.pages.first { $0.placements.contains { $0.blockID == "s#title" } })
+            #expect(headingPage.placements.contains { $0.blockID == "p" })
+        }
+
         @Test("Key-values keep with the next block too")
         func keyValuesKeep() throws {
             var measuring = measuring(fill: 130)

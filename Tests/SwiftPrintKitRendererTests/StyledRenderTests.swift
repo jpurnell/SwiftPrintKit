@@ -20,7 +20,15 @@ enum StyledSamples {
     ]
 
     /// The paper with the metrics' margins, as an adopter would use it.
-    static func paper(_ base: PaperSize) -> PaperSize { PrintMetrics(paperClass: base.paperClass).apply(to: base) }
+    static func paper(_ base: PaperSize) -> PaperSize {
+        let margin: Double
+        switch base.paperClass {
+        case .compact: margin = 36
+        case .standard: margin = 54
+        case .large: margin = 72
+        }
+        return base.with(margins: PageMargins(all: margin))
+    }
 
     static func cards(_ count: Int, first: Int = 0) -> [PrintCard] {
         let tones: [PrintTone] = [.emphasis, .positive, .caution, .negative, .neutral]
@@ -100,8 +108,10 @@ extension RendererTests {
                 .export(StyledSamples.cardDocument(), paper: StyledSamples.paper(PaperSize.a5.portrait()))
             let wide = try PDFExporter(style: StyledSamples.style())
                 .export(StyledSamples.cardDocument(), paper: StyledSamples.paper(PaperSize.a3.landscape()))
-            #expect((report(narrow, block: "grid")?.cardColumns ?? 0) == 2)
-            #expect((report(wide, block: "grid")?.cardColumns ?? 0) == 4)
+            let narrowGrid = try #require(report(narrow, block: "grid"))
+            let wideGrid = try #require(report(wide, block: "grid"))
+            #expect(narrowGrid.cardColumns == 2)
+            #expect(wideGrid.cardColumns == 4)
             #expect(wide.pageCount < narrow.pageCount)
         }
 

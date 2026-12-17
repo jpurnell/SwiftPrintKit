@@ -125,3 +125,51 @@ struct AdapterTests {
         #expect(palette == palette.ensuringContrast())
     }
 }
+
+#if canImport(SwiftUI)
+import SwiftPrintKitRenderer
+
+@Suite("SwiftPrintKitDesignTokens: the PrintStyle")
+struct StyleAdapterTests {
+    @Test("A style from Swiss tokens has the tokens' type, the label role, a heavy rule above section headings and the palette's inks")
+    func swissStyle() throws {
+        let swiss = try PrintTokens.make(for: Theme.swiss)
+        for paper in papers {
+            let style = try PrintStyle(tokens: swiss, paper: paper)
+            let metrics = PrintMetrics(tokens: swiss, paper: paper)
+            #expect(abs(style.bodySize - metrics.bodySize) < 1e-9, "\(paper.name)")
+            let label = try #require(style.label)
+            #expect(abs(label.size - metrics.labelSize) < 1e-9)
+            let rule = try #require(style.headingRules.level1)
+            #expect(rule.placement == .above)
+            #expect(abs(rule.weight - 3) < 1e-9)
+            #expect(style.ink.text == PrintPalette(tokens: swiss).text)
+            #expect(style.smallestContentSize >= 8)
+        }
+    }
+
+    @Test("Grayscale gives grey inks; every theme makes a style on every paper")
+    func everyTheme() throws {
+        for (theme, tokens) in try allTokens() {
+            for paper in papers {
+                let colour = try PrintStyle(tokens: tokens, paper: paper)
+                let gray = try PrintStyle(tokens: tokens, paper: paper, mode: .grayscale)
+                #expect(gray.ink.text.red == gray.ink.text.green, "\(theme.id) on \(paper.name)")
+                #expect(gray.ink.emphasis.red == gray.ink.emphasis.blue)
+                #expect(colour.fontDesign == PrintFontDesign(PrintMetrics(tokens: tokens, paper: paper).typeface))
+            }
+        }
+    }
+
+    @Test("Tokens that ask for type below the 8 pt floor are refused with a typed error")
+    func refusesSmallType() throws {
+        var tokens = try PrintTokens.make(for: Theme.swiss)
+        tokens.type.label.standard.size = 6
+        var refused = false
+        do { _ = try PrintStyle(tokens: tokens, paper: .a4) } catch let error as PrintError {
+            if case .invalidOptions = error { refused = true }
+        }
+        #expect(refused)
+    }
+}
+#endif

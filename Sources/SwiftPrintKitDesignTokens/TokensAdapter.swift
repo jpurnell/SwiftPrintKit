@@ -93,3 +93,44 @@ extension PaperSize {
         PrintMetrics(tokens: tokens, paper: self).apply(to: self)
     }
 }
+
+#if canImport(SwiftUI)
+import SwiftPrintKitRenderer
+
+extension PrintStyle {
+    /// A style from a theme's print tokens, for one paper and one ink mode: the Swiss print look, so a printed page shares the screen's.
+    ///
+    /// The type is the tokens' scale for the paper's class, the inks are the tokens' paper-safe inks (every pair holding its contrast,
+    /// in colour or in grayscale), a section heading carries the tokens' section rule above it, and keys, table headers and card
+    /// labels use the label role. The paper's margins are not part of a style: set them with
+    /// ``PaperSize/applyingMargins(of:)`` so the content area is the one the grid was laid out for.
+    ///
+    /// ```swift
+    /// import DesignTokens
+    /// import SwiftPrintKit
+    /// import SwiftPrintKitDesignTokens
+    /// import SwiftPrintKitRenderer
+    ///
+    /// @MainActor func render(_ document: PrintDocument) throws -> Data {
+    ///     let tokens = try PrintTokens.make(for: Theme.swiss)
+    ///     let paper = PaperSize.a4.applyingMargins(of: tokens)
+    ///     let style = try PrintStyle(tokens: tokens, paper: paper)
+    ///     return try PDFExporter(style: style).export(document, paper: paper).data
+    /// }
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - tokens: A theme's print tokens.
+    ///   - paper: The paper the document is for; its class picks the sizes.
+    ///   - mode: ``DesignTokens/PrintInkMode/colour`` or ``DesignTokens/PrintInkMode/grayscale``.
+    /// - Throws: ``PrintError/invalidOptions(_:)`` when the tokens ask for a size the kit cannot print (a type below the 8 pt floor, or
+    ///   a non-finite number). Tokens made by `PrintTokens.make` never do.
+    public init(tokens: PrintTokens, paper: PaperSize, mode: PrintInkMode = .colour) throws {
+        let metrics = PrintMetrics(tokens: tokens, paper: paper)
+        guard metrics.isUsable else {
+            throw PrintError.invalidOptions("the print tokens for a \(metrics.paperClass.rawValue) paper ask for a size the kit cannot print")
+        }
+        self.init(metrics: metrics, palette: PrintPalette(tokens: tokens, mode: mode))
+    }
+}
+#endif

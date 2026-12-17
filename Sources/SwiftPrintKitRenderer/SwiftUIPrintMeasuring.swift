@@ -54,6 +54,13 @@ private struct ColumnKey: Hashable {
     var title: String
 }
 
+private struct CardKey: Hashable {
+    var id: String
+    var count: Int
+    var columns: Int
+    var width: Double
+}
+
 private struct ListKey: Hashable {
     var id: String
     var count: Int
@@ -97,6 +104,8 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
     private var lists: [ListKey: [Double]] = [:]
     private var keyWidths: [ListKey: Double] = [:]
     private var fixed: [String: [CGSize]] = [:]
+    private var cards: [CardKey: [Double]] = [:]
+    private var mastheads: [String: Double] = [:]
 
     /// Creates a measurer.
     ///
@@ -172,8 +181,53 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
             }
         case .fixedPage(let page):
             return measureFixedPage(page, part: part)
-        case .cardGrid, .masthead, .group:
+        case .cardGrid(let grid):
+            return measureCards(grid, part: part, width: width)
+        case .masthead(let masthead):
+            let key = "\(masthead.id)|\(width)"
+            if let cached = mastheads[key] { return PrintSize(width: width, height: cached) }
+            let views = [AnyView(MastheadView(masthead: masthead, style: style, width: width))]
+            let height = sizes(of: views, width: width).first.map { Double($0.height) } ?? 0
+            mastheads[key] = height
+            return PrintSize(width: width, height: height)
+        case .group:
+            // A group is never measured as one: its members are.
             return PrintSize(width: 0, height: 0)
+        }
+    }
+
+    // MARK: Cards
+
+    /// The height of every card of a grid laid out in `columns` columns across `width`, each at the card's width. Shared by measuring
+    /// and drawing, so a row is drawn as tall as the paginator was told.
+    func cardHeights(_ grid: PrintCardGrid, columns: Int, width: Double) -> [Double] {
+        let key = CardKey(id: grid.id, count: grid.cards.count, columns: columns, width: width)
+        if let cached = cards[key] { return cached }
+        let cardWidth = grid.cardWidth(contentWidth: width, columns: columns)
+        let views = grid.cards.map { AnyView(CardView(card: $0, style: style, width: cardWidth)) }
+        let heights = sizes(of: views, width: cardWidth).map { Double($0.height) }
+        cards[key] = heights
+        return heights
+    }
+
+    private func measureCards(_ grid: PrintCardGrid, part: BlockPart, width: Double) -> PrintSize {
+        let columns = max(1, grid.pinnedColumns ?? 1)
+        let heights = cardHeights(grid, columns: columns, width: width)
+        let cardWidth = grid.cardWidth(contentWidth: width, columns: columns)
+        switch part {
+        case .header:
+            return PrintSize(width: width, height: 0)
+        case .element(let index):
+            return PrintSize(width: cardWidth, height: heights.indices.contains(index) ? heights[index] : 0)
+        case .whole:
+            var total = 0.0
+            var start = 0
+            while start < heights.count {
+                let end = min(start + columns, heights.count)
+                total += heights[start..<end].max() ?? 0
+                start = end
+            }
+            return PrintSize(width: width, height: total)
         }
     }
 
@@ -201,8 +255,7 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
         let key = ListKey(id: block.id, count: block.pairs.count, width: width)
         if let cached = keyWidths[key] { return cached }
         let views = block.pairs.map { pair in
-            AnyView(
-                Text(pair.key.isEmpty ? " " : pair.key).font(style.font(style.bodySize, weight: .semibold)).fixedSize())
+            AnyView(LabelText(text: pair.key.isEmpty ? " " : pair.key, style: style).fixedSize())
         }
         let widest = sizes(of: views, width: nil).map { Double($0.width) }.max() ?? 0
         let allowed = width * style.keyColumnFraction
@@ -248,7 +301,9 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
         let rowViews: [AnyView] =
             [AnyView(TableRowView(cells: table.columns.map(\.title), widths: widths, style: style, isHeader: true, shaded: false))]
             + table.rows.enumerated().map { index, row in
-                AnyView(TableRowView(cells: row, widths: widths, style: style, isHeader: false, shaded: index % 2 == 1))
+                AnyView(TableRowView(
+                    cells: row, widths: widths, style: style, isHeader: false, shaded: index % 2 == 1,
+                    cellStyles: PrintSliceView.styles(in: table, row: index)))
             }
         let heights = sizes(of: rowViews, width: widths.reduce(0, +)).map { Double($0.height) }
         let geometry = TableGeometry(
@@ -276,9 +331,13 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
         }
         if !missing.isEmpty {
             var views: [AnyView] = []
-            for index in missing { views.append(AnyView(cell(table.columns[index].title, header: true))) }
-            for row in table.rows {
-                for index in missing { views.append(AnyView(cell(index < row.count ? row[index] : "", header: false))) }
+            for index in missing { views.append(AnyView(cell(table.columns[index].title, header: true, style: nil))) }
+            for (rowIndex, row) in table.rows.enumerated() {
+                for index in missing {
+                    views.append(AnyView(cell(
+                        index < row.count ? row[index] : "", header: false,
+                        style: table.cellStyles[PrintCellAddress(row: rowIndex, column: index)])))
+                }
             }
             let ideals = sizes(of: views, width: nil).map { Double($0.width) }
             for (position, ideal) in ideals.enumerated() {
@@ -295,8 +354,8 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
         return result
     }
 
-    private func cell(_ text: String, header: Bool) -> some View {
-        TableCellText(text: text, style: style, isHeader: header, ink: style.ink.text).fixedSize()
+    private func cell(_ text: String, header: Bool, style cellStyle: PrintCellStyle?) -> some View {
+        TableCellText(text: text, style: style, isHeader: header, ink: style.ink.text, cell: cellStyle).fixedSize()
     }
 }
 
