@@ -111,6 +111,58 @@ public struct Paginator: Sendable {
         let pages = layout.finish()
         return PrintPlan(pages: pages, report: report(planned, pages: pages, paper: paper, isolated: isolated))
     }
+
+    /// Plans the pages for a document, suspending between units of work so other tasks can run, and stopping when cancelled.
+    ///
+    /// The result is identical to ``paginate(_:on:)``: the same measurements are taken in the same order and the same pages come
+    /// out. What differs is that after each block is measured, each block is placed and each chunk of a split paragraph is cut,
+    /// the task checks for cancellation and then yields (`Task.yield()`), so a main-actor measurer (the renderer's) lets input and
+    /// animation run between blocks. A single block's measurement is never interrupted.
+    ///
+    /// This runs on the caller's actor (it does not hop to a background executor), so a measurer that must run on the main actor
+    /// works when the call is made from the main actor.
+    ///
+    /// ```swift
+    /// import SwiftPrintKit
+    ///
+    /// let paginator = Paginator(measuring: FixedPrintMeasuring())
+    /// let note = PrintCallout(id: "note", text: "Quarterly figures.")
+    /// let document = PrintDocument(title: "Report", sections: [PrintSection(id: "s", title: "", blocks: [.callout(note)])])
+    /// let plan = try await paginator.paginate(document, on: .a4, progress: nil)
+    /// print(plan.report.pageCount)
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - document: What to print.
+    ///   - paper: The paper, orientation and margins.
+    ///   - progress: Called after each block is measured and once more when the pages are known. `nil` for none.
+    /// - Returns: The pages and a report, as ``paginate(_:on:)``.
+    /// - Throws: ``PrintError``, or `CancellationError` when the task is cancelled. A cancelled plan returns nothing.
+    public nonisolated(nonsending) func paginate(
+        _ document: PrintDocument, on paper: PaperSize, progress: (@Sendable (PrintProgress) -> Void)?
+    ) async throws -> PrintPlan {
+        try options.validate()
+        guard paper.isUsable else {
+            throw PrintError.invalidPaper("\(paper.name) leaves no content area (\(paper.contentWidth) x \(paper.contentHeight) pt)")
+        }
+        try await Self.checkpoint()
+        let planned = try await planAsync(document, paper: paper, progress: progress)
+        guard !planned.isEmpty else { throw PrintError.emptyDocument }
+        var layout = PageLayout(contentHeight: paper.contentHeight, spacing: options.blockSpacing, limit: options.pageLimit)
+        let isolated = try await placeAsync(planned, into: &layout)
+        let pages = layout.finish()
+        progress?(PrintProgress(
+            phase: .planning, blocksPlanned: planned.count, blockCount: planned.count, pagesDone: pages.count, pageCount: pages.count))
+        return PrintPlan(pages: pages, report: report(planned, pages: pages, paper: paper, isolated: isolated))
+    }
+
+    /// Where a long job lets others in: first the cancellation check, so a cancelled job stops without waiting for a turn, then
+    /// the yield, then the check again, since the cancel usually arrives while this task is suspended.
+    static func checkpoint() async throws {
+        try Task.checkCancellation()
+        await Task.yield()
+        try Task.checkCancellation()
+    }
 }
 
 // MARK: - Planning: reflow and scale, per block
@@ -161,6 +213,37 @@ extension Paginator {
                 planned.startsNewPage = first && !planned.isEmpty
                 if planned.startsNewPage { first = false }
                 result.append(planned)
+            }
+        }
+        return result
+    }
+
+    /// ``plan(_:paper:)`` with a checkpoint after each block. The per-block work is the same function.
+    fileprivate nonisolated(nonsending) func planAsync(
+        _ document: PrintDocument, paper: PaperSize, progress: (@Sendable (PrintProgress) -> Void)?
+    ) async throws -> [PlannedBlock] {
+        let total = document.sections.reduce(0) { $0 + $1.blocks.count + ($1.title.isEmpty ? 0 : 1) }
+        var result: [PlannedBlock] = []
+        func finished() async throws {
+            progress?(PrintProgress(phase: .planning, blocksPlanned: result.count, blockCount: total))
+            try await Self.checkpoint()
+        }
+        for (sectionIndex, section) in document.sections.enumerated() {
+            var first = section.startsNewPage
+            if !section.title.isEmpty {
+                let heading = PrintBlock.heading(PrintHeading(id: "\(section.id)#title", text: section.title, level: 1))
+                var planned = try planBlock(heading, paper: paper, sectionIndex: sectionIndex, blockIndex: nil)
+                planned.startsNewPage = first
+                first = false
+                result.append(planned)
+                try await finished()
+            }
+            for (blockIndex, block) in section.blocks.enumerated() {
+                var planned = try planBlock(block, paper: paper, sectionIndex: sectionIndex, blockIndex: blockIndex)
+                planned.startsNewPage = first && !planned.isEmpty
+                if planned.startsNewPage { first = false }
+                result.append(planned)
+                try await finished()
             }
         }
         return result
@@ -445,6 +528,28 @@ extension Paginator {
         return isolated
     }
 
+    /// ``place(_:into:)`` with a checkpoint after each block, and between the chunks of a split paragraph.
+    fileprivate nonisolated(nonsending) func placeAsync(_ planned: [PlannedBlock], into layout: inout PageLayout) async throws -> Set<Int> {
+        var isolated = Set<Int>()
+        var breakBeforeNext = false
+        for (index, block) in planned.enumerated() {
+            if block.isEmpty { continue }
+            if block.startsNewPage { layout.newPage() }
+            if block.isHeading {
+                if try keepHeadingWithNext(at: index, of: planned, layout: &layout) {
+                    isolated.insert(index)
+                    breakBeforeNext = true
+                }
+            } else if breakBeforeNext {
+                layout.newPage()
+                breakBeforeNext = false
+            }
+            try await placeFlowAsync(block, into: &layout)
+            try await Self.checkpoint()
+        }
+        return isolated
+    }
+
     /// Makes room for a run of headings and the first piece of whatever follows them, or starts a fresh page.
     ///
     /// - Returns: `true` when the headings and the next block cannot share any page, so the headings are placed alone and
@@ -472,49 +577,99 @@ extension Paginator {
         return false
     }
 
-    /// Places one block, slice by slice, starting a new page whenever nothing more fits.
-    private func placeFlow(_ block: PlannedBlock, into layout: inout PageLayout) throws {
+    /// Where placing a block has got to.
+    fileprivate struct FlowCursor {
         var next = 0
         var continuation = false
+    }
+
+    /// What one step of placing a block asks the driver to do next.
+    fileprivate enum FlowStep {
+        /// Nothing special: the cursor moved (or a page was started) and the driver checks whether elements remain.
+        case more
+        /// The element at the cursor is a paragraph too long for a page: cut it into chunks, then call ``finishSplit(_:)``.
+        case splitParagraph(text: String, element: Int, continuation: Bool)
+    }
+
+    /// Places one block, slice by slice, starting a new page whenever nothing more fits.
+    private func placeFlow(_ block: PlannedBlock, into layout: inout PageLayout) throws {
+        var cursor = FlowCursor()
         repeat {
-            let available = layout.available
-            var height = block.header
-            var count = 0
-            while next + count < block.elements.count, block.splitText[next + count] == nil,
-                height + block.elements[next + count] <= available + Self.epsilon
-            {
-                height += block.elements[next + count]
-                count += 1
+            if case .splitParagraph(let text, let element, let continuation) = try placeFlowStep(block, cursor: &cursor, layout: &layout) {
+                try placeChunks(of: text, element: element, in: block, continuation: continuation, layout: &layout)
+                Self.finishSplit(&cursor)
             }
-            let headerOnly = block.elements.isEmpty && block.hasHeader && block.header <= available + Self.epsilon
-            if count == 0, let text = block.splitText[next] {
-                try placeChunks(of: text, element: next, in: block, continuation: continuation, layout: &layout)
-                next += 1
-                continuation = true
-                continue
-            }
-            if count == 0, !headerOnly, !block.elements.isEmpty {
-                guard !layout.isEmpty else {
-                    throw PrintError.cannotFit(block: "\(block.kind) '\(block.id)'", minimumScale: layout.contentHeight / max(block.minimumChunk, Self.epsilon))
+        } while cursor.next < block.elements.count
+    }
+
+    /// ``placeFlow(_:into:)`` that checkpoints between the chunks of a split paragraph.
+    fileprivate nonisolated(nonsending) func placeFlowAsync(_ block: PlannedBlock, into layout: inout PageLayout) async throws {
+        var cursor = FlowCursor()
+        repeat {
+            if case .splitParagraph(let text, let element, let continuation) = try placeFlowStep(block, cursor: &cursor, layout: &layout) {
+                let chunker = makeChunker(text: text, block: block)
+                var start = 0
+                while start < chunker.count {
+                    try placeChunk(chunker, start: &start, element: element, in: block, continuation: continuation, layout: &layout)
+                    try await Self.checkpoint()
                 }
-                layout.newPage()
-                continue
+                Self.finishSplit(&cursor)
             }
-            if block.elements.isEmpty, !headerOnly {
-                // A table with no rows whose header does not fit in the rest of this page.
-                guard !layout.isEmpty else {
-                    throw PrintError.cannotFit(block: "\(block.kind) '\(block.id)'", minimumScale: layout.contentHeight / max(block.header, Self.epsilon))
-                }
-                layout.newPage()
-                continue
+        } while cursor.next < block.elements.count
+    }
+
+    fileprivate static func finishSplit(_ cursor: inout FlowCursor) {
+        cursor.next += 1
+        cursor.continuation = true
+    }
+
+    /// One pass of the placement loop for a block: places the slice that fits, or starts a page, or reports a split paragraph.
+    private func placeFlowStep(_ block: PlannedBlock, cursor: inout FlowCursor, layout: inout PageLayout) throws -> FlowStep {
+        let next = cursor.next
+        let available = layout.available
+        var height = block.header
+        var count = 0
+        while next + count < block.elements.count, block.splitText[next + count] == nil,
+            height + block.elements[next + count] <= available + Self.epsilon
+        {
+            height += block.elements[next + count]
+            count += 1
+        }
+        let headerOnly = block.elements.isEmpty && block.hasHeader && block.header <= available + Self.epsilon
+        if count == 0, let text = block.splitText[next] {
+            return .splitParagraph(text: text, element: next, continuation: cursor.continuation)
+        }
+        if count == 0, !headerOnly, !block.elements.isEmpty {
+            guard !layout.isEmpty else {
+                throw PrintError.cannotFit(block: "\(block.kind) '\(block.id)'", minimumScale: layout.contentHeight / max(block.minimumChunk, Self.epsilon))
             }
-            try layout.add(PrintPlacement(
-                sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
-                elements: next..<(next + count), includesHeader: block.hasHeader, isContinuation: continuation,
-                scale: block.scale, visibleColumns: block.visibleColumns, y: 0, height: height))
-            next += count
-            continuation = true
-        } while next < block.elements.count
+            layout.newPage()
+            return .more
+        }
+        if block.elements.isEmpty, !headerOnly {
+            // A table with no rows whose header does not fit in the rest of this page.
+            guard !layout.isEmpty else {
+                throw PrintError.cannotFit(block: "\(block.kind) '\(block.id)'", minimumScale: layout.contentHeight / max(block.header, Self.epsilon))
+            }
+            layout.newPage()
+            return .more
+        }
+        try layout.add(PrintPlacement(
+            sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
+            elements: next..<(next + count), includesHeader: block.hasHeader, isContinuation: cursor.continuation,
+            scale: block.scale, visibleColumns: block.visibleColumns, y: 0, height: height))
+        cursor.next += count
+        cursor.continuation = true
+        return .more
+    }
+
+    private func makeChunker(text: String, block: PlannedBlock) -> ParagraphChunker {
+        let width = block.layoutWidth
+        let id = block.id
+        let measuring = self.measuring
+        return ParagraphChunker(text: text, minimumHeight: 2 * block.lineHeight) { piece in
+            measuring.measure(Self.probe(for: id, text: piece), part: .element(0), width: width).height
+        }
     }
 
     /// Places one paragraph that is too long for a page, chunk by chunk: each chunk takes what the current page has left, and a
@@ -522,34 +677,37 @@ extension Paginator {
     private func placeChunks(
         of text: String, element: Int, in block: PlannedBlock, continuation: Bool, layout: inout PageLayout
     ) throws {
-        let width = block.layoutWidth
-        let id = block.id
-        let measuring = self.measuring
-        let chunker = ParagraphChunker(text: text, minimumHeight: 2 * block.lineHeight) { piece in
-            measuring.measure(Self.probe(for: id, text: piece), part: .element(0), width: width).height
-        }
+        let chunker = makeChunker(text: text, block: block)
         var start = 0
         while start < chunker.count {
-            let marker = start > 0 ? options.continuationMarkerHeight : 0
-            let budget = (layout.available - marker) / block.scale
-            guard let chunk = chunker.chunk(from: start, budget: budget, allowShort: layout.isEmpty) else {
-                guard !layout.isEmpty else {
-                    throw PrintError.cannotFit(
-                        block: "\(block.kind) '\(block.id)'",
-                        minimumScale: layout.contentHeight / max(block.lineHeight + marker, Self.epsilon))
-                }
-                layout.newPage()
-                continue
-            }
-            let height = chunker.height(start, chunk.end) * block.scale + marker
-            try layout.add(PrintPlacement(
-                sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
-                elements: element..<(element + 1), includesHeader: false, isContinuation: continuation || start > 0,
-                scale: block.scale, visibleColumns: [], y: 0, height: height, textRange: start..<chunk.end,
-                continuationMarkerHeight: marker, endsMidWord: chunk.endsMidWord))
-            start = chunk.end
-            if start < chunker.count { layout.newPage() }
+            try placeChunk(chunker, start: &start, element: element, in: block, continuation: continuation, layout: &layout)
         }
+    }
+
+    /// One step of cutting a paragraph: places the next chunk (advancing `start`), or starts a new page when none fits.
+    private func placeChunk(
+        _ chunker: ParagraphChunker, start: inout Int, element: Int, in block: PlannedBlock, continuation: Bool,
+        layout: inout PageLayout
+    ) throws {
+        let marker = start > 0 ? options.continuationMarkerHeight : 0
+        let budget = (layout.available - marker) / block.scale
+        guard let chunk = chunker.chunk(from: start, budget: budget, allowShort: layout.isEmpty) else {
+            guard !layout.isEmpty else {
+                throw PrintError.cannotFit(
+                    block: "\(block.kind) '\(block.id)'",
+                    minimumScale: layout.contentHeight / max(block.lineHeight + marker, Self.epsilon))
+            }
+            layout.newPage()
+            return
+        }
+        let height = chunker.height(start, chunk.end) * block.scale + marker
+        try layout.add(PrintPlacement(
+            sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
+            elements: element..<(element + 1), includesHeader: false, isContinuation: continuation || start > 0,
+            scale: block.scale, visibleColumns: [], y: 0, height: height, textRange: start..<chunk.end,
+            continuationMarkerHeight: marker, endsMidWord: chunk.endsMidWord))
+        start = chunk.end
+        if start < chunker.count { layout.newPage() }
     }
 
     fileprivate func report(

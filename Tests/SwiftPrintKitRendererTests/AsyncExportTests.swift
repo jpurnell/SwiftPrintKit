@@ -13,11 +13,13 @@ private final class Ticker {
     private var task: Task<Void, Never>?
 
     func start() {
-        task = Task { @MainActor [self] in
-            while !Task.isCancelled {
-                ticks += 1
-                await Task.yield()
-            }
+        task = Task { await self.run() }
+    }
+
+    private func run() async {
+        while !Task.isCancelled {
+            ticks += 1
+            await Task.yield()
         }
     }
 
@@ -80,7 +82,7 @@ extension RendererTests {
             #expect(reports.contains { $0.phase == .rendering })
             for (earlier, later) in zip(reports, reports.dropFirst()) {
                 #expect(later.fraction >= earlier.fraction, "\(earlier) then \(later)")
-                #expect(later.pagesDone >= earlier.pagesDone)
+                if later.phase == earlier.phase { #expect(later.pagesDone >= earlier.pagesDone) }
                 #expect(later.blocksPlanned >= earlier.blocksPlanned)
             }
             let last = try #require(reports.last)
