@@ -33,7 +33,7 @@ enum Fixtures {
         return .table(PrintTable(id: id, columns: columns, rows: rows(rowCount, columns: columnCount)))
     }
 
-    static func paginator(_ measuring: FixedPrintMeasuring = FixedPrintMeasuring(), options: PaginationOptions = PaginationOptions())
+    static func paginator(_ measuring: any PrintMeasuring = FixedPrintMeasuring(), options: PaginationOptions = PaginationOptions())
         -> Paginator
     {
         Paginator(measuring: measuring, options: options)

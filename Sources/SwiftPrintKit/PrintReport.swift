@@ -23,8 +23,23 @@ public struct PrintPlacement: Sendable, Hashable {
     public var visibleColumns: [Int]
     /// The distance from the top of the content area, in points.
     public var y: Double
-    /// The height this slice occupies, scale applied, in points.
+    /// The height this slice occupies, scale applied, in points. For a continued paragraph chunk this includes
+    /// ``continuationMarkerHeight``.
     public var height: Double
+    /// For a paragraph too long for one page: the Character offsets, into the one paragraph `elements` names, of the text this
+    /// slice shows. `nil` for everything else, which shows its `elements` whole. Across the slices of one paragraph the ranges
+    /// are contiguous, start at 0 and end at the paragraph's length, so no character is lost or repeated. See
+    /// ``PrintParagraphs/text(at:characters:)``.
+    public var textRange: Range<Int>? = nil
+    /// The height reserved at the top of this slice for the "continued" marker the renderer draws, in points; 0 unless this is a
+    /// later chunk of a split paragraph (``textRange`` starting above 0). Already part of ``height``.
+    public var continuationMarkerHeight: Double = 0
+    /// Whether this chunk ends inside a word, because a single word was longer than a line and had to be hard-broken. Never
+    /// `true` otherwise: chunks break at sentence ends, then at word boundaries.
+    public var endsMidWord: Bool = false
+
+    /// Whether this slice continues a paragraph that began on an earlier page.
+    public var continuesParagraph: Bool { (textRange?.lowerBound ?? 0) > 0 }
 }
 
 /// One page of the plan.
@@ -52,6 +67,10 @@ public struct BlockReport: Sendable, Hashable {
     /// Whether this heading sits alone on its page because the block after it needs a whole page. Always `false` for
     /// anything but a heading.
     public var isolatedHeading: Bool = false
+    /// How many paragraphs of this block were too long for one page and were split into chunks. 0 for anything else.
+    public var splitParagraphCount: Int = 0
+    /// How many chunk boundaries fell inside a word, because one word was longer than a line. 0 almost always.
+    public var hardBrokenWordCount: Int = 0
 }
 
 /// What the paginator did, so nothing is dropped, shrunk or split without being said.
@@ -69,6 +88,10 @@ public struct PrintReport: Sendable, Hashable {
     public var blocksWithDroppedColumns: [BlockReport] { blocks.filter { !$0.droppedColumns.isEmpty } }
     /// The headings that sit alone on a page because the block they introduce needs a page of its own.
     public var isolatedHeadings: [BlockReport] { blocks.filter(\.isolatedHeading) }
+    /// The blocks with a paragraph that was too long for one page and was split into chunks.
+    public var splitParagraphs: [BlockReport] { blocks.filter { $0.splitParagraphCount > 0 } }
+    /// The blocks where a single word was longer than a line, so a chunk boundary fell inside it.
+    public var blocksWithHardBrokenWords: [BlockReport] { blocks.filter { $0.hardBrokenWordCount > 0 } }
     /// The blocks that appear on more than one page.
     public var splitBlocks: [BlockReport] { blocks.filter { $0.pages.count > 1 } }
 }

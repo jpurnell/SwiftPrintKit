@@ -161,6 +161,24 @@ public struct PrintParagraphs: Sendable {
         self.id = id
         self.paragraphs = paragraphs
     }
+
+    /// The text of one paragraph, or of the part of it a split slice shows.
+    ///
+    /// - Parameters:
+    ///   - index: The paragraph's index.
+    ///   - characters: Character offsets into the paragraph (``PrintPlacement/textRange``), or `nil` for all of it.
+    /// - Returns: The text; empty when `index` is out of range. Offsets are clamped to the paragraph.
+    public func text(at index: Int, characters: Range<Int>? = nil) -> String {
+        guard paragraphs.indices.contains(index) else { return "" }
+        let text = paragraphs[index]
+        guard let characters else { return text }
+        let count = text.count
+        let lower = min(max(characters.lowerBound, 0), count)
+        let upper = min(max(characters.upperBound, lower), count)
+        let start = text.index(text.startIndex, offsetBy: lower)
+        let end = text.index(start, offsetBy: upper - lower)
+        return String(text[start..<end])
+    }
 }
 
 /// A label and a value.

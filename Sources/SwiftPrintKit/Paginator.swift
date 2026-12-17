@@ -10,9 +10,15 @@ public struct PaginationOptions: Sendable, Hashable {
     public var pageLimit: Int
     /// The vertical gap between two placements on a page, in points.
     public var blockSpacing: Double
+    /// The height reserved above each later chunk of a split paragraph for the "continued" marker, in points.
+    public var continuationMarkerHeight: Double
 
-    /// Creates options. Defaults: 11 pt content, an 8 pt floor, a 60 page ceiling, 8 pt between blocks.
-    public init(nominalTypeSize: Double = 11, minimumTypeSize: Double = 8, pageLimit: Int = 60, blockSpacing: Double = 8) {
+    /// Creates options. Defaults: 11 pt content, an 8 pt floor, a 60 page ceiling, 8 pt between blocks, a 12 pt continuation marker.
+    public init(
+        nominalTypeSize: Double = 11, minimumTypeSize: Double = 8, pageLimit: Int = 60, blockSpacing: Double = 8,
+        continuationMarkerHeight: Double = 12
+    ) {
+        self.continuationMarkerHeight = continuationMarkerHeight
         self.nominalTypeSize = nominalTypeSize
         self.minimumTypeSize = minimumTypeSize
         self.pageLimit = pageLimit
@@ -40,6 +46,9 @@ public struct PaginationOptions: Sendable, Hashable {
         guard pageLimit >= 1 else { throw PrintError.invalidOptions("pageLimit must be at least 1") }
         guard blockSpacing.isFinite, blockSpacing >= 0 else {
             throw PrintError.invalidOptions("blockSpacing must be finite and not negative")
+        }
+        guard continuationMarkerHeight.isFinite, continuationMarkerHeight >= 0 else {
+            throw PrintError.invalidOptions("continuationMarkerHeight must be finite and not negative")
         }
     }
 }
