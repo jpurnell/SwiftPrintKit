@@ -403,19 +403,49 @@ extension AllTests {
             #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["p"], ["h1", "h2", "t"]])
         }
 
-        @Test("A heading whose next block cannot share any page with it is refused, not left stranded")
-        func headingCannotAccompany() {
+        @Test("A heading whose next block cannot share any page with it sits alone on a page; the block takes the next")
+        func headingAlone() throws {
             // The paragraph is 710 tall: heading 24 + 8 + 710 > 720 on any page, yet each fits alone.
             let measuring = FixedPrintMeasuring(elementHeights: ["p": [710]])
             let document = Fixtures.document(
                 .heading(PrintHeading(id: "h", text: "H")), .paragraphs(PrintParagraphs(id: "p", paragraphs: ["x"])))
+            let plan = try Fixtures.paginator(measuring).paginate(document, on: .usLetter)
+            #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["h"], ["p"]])
+            #expect(plan.pages[1].placements[0].scale == 1)
+        }
+
+        @Test("A titled section whose first block is a full-page fixed page: heading on its own page, the page whole on the next")
+        func titledFullPage() throws {
+            let measuring = FixedPrintMeasuring(wholeSizes: ["f": PrintSize(width: 540, height: 720)])
+            let document = PrintDocument(title: "T", sections: [
+                PrintSection(id: "s", title: "Title", blocks: [.fixedPage(PrintFixedPage(id: "f", payload: 0))])])
+            let plan = try Fixtures.paginator(measuring).paginate(document, on: .usLetter)
+            #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["s#title"], ["f"]])
+            #expect(plan.pages[1].placements[0].scale == 1)
+            #expect(plan.report.pageCount == 2)
+        }
+
+        @Test("A table whose heading, header and first row cannot share a page puts the heading alone, then the whole table")
+        func tableFirstRowTooTall() throws {
+            // Header 20 + row 690 = 710 fits alone; with the heading 24 + 8 it is 742 > 720.
+            let measuring = FixedPrintMeasuring(elementHeights: ["t": [690, 18]])
+            let document = PrintDocument(title: "T", sections: [
+                PrintSection(id: "s", title: "Title", blocks: [Fixtures.table("t", rows: 2)])])
+            let plan = try Fixtures.paginator(measuring).paginate(document, on: .usLetter)
+            #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["s#title"], ["t"]])
+            #expect(plan.pages[1].placements[0].elements == 0..<1)
+        }
+
+        @Test("A heading alone is still refused when the block cannot fit even alone on a page")
+        func headingAloneStillRefusesImpossible() {
+            let measuring = FixedPrintMeasuring(elementHeights: ["p": [2000]])
+            let document = PrintDocument(title: "T", sections: [
+                PrintSection(id: "s", title: "Title", blocks: [.paragraphs(PrintParagraphs(id: "p", paragraphs: ["x"]))])])
             let error = Fixtures.failure { try Fixtures.paginator(measuring).paginate(document, on: .usLetter) }
-            guard case .cannotFit(let block, let scale) = error else {
+            guard case .cannotFit = error else {
                 Issue.record("expected cannotFit, got \(String(describing: error))")
                 return
             }
-            #expect(block.contains("h"))
-            #expect(abs(scale - 720.0 / 742.0) < 1e-9)
         }
 
         @Test("A heading with nothing after it is placed (there is nothing to keep it with)")
