@@ -12,7 +12,8 @@ Hand it a `PrintDocument` (tables, paragraphs, key-value lists, callouts, fixed 
 | `SwiftPrintKitRenderer` | `PDFExporter` (SwiftUI `ImageRenderer` into an in-memory PDF), the real `PrintMeasuring`, PDF attributes, a `Transferable` `PDFFile`, `PrintStyle`. | macOS 14, iOS 17, visionOS 1 (an empty module elsewhere) |
 
 **Status:** both products are built and tested locally (macOS, iPhone, iPad and visionOS simulators for the renderer; Linux for
-the core); not yet published or tagged. See `CHANGELOG.md`.
+the core). Tagged `v0.9.0`, pre-1.0 (the API may still change until 1.0.0); `v0.9.1` adds paragraph splitting and the column
+tolerance. See `CHANGELOG.md`.
 
 ## The policy
 
@@ -23,7 +24,13 @@ For every block, in this order:
 2. **Scale.** A block still too wide, or an unsplittable block (callout, fixed page) still too tall, shrinks uniformly: never
    above 1, never below a legibility floor (8 pt effective by default, a parameter).
 3. **Paginate.** What is too long flows. Tables split only between rows, with the header repeated on every page; prose between
-   paragraphs; key-value lists between pairs; a fixed page only along the segments it declares.
+   paragraphs (and a single paragraph too tall for a page, between sentences, then words); key-value lists between pairs; a
+   fixed page only along the segments it declares.
+
+A paragraph taller than a page, even at the floor, is **split, not refused**: chunks break at sentence ends, then word
+boundaries, and only inside a word that is itself longer than a line (reported). Never fewer than two lines at either end of a
+chunk, nothing lost or repeated (`PrintPlacement.textRange`), and each later chunk carries a small "(continued)" the renderer
+draws in a height the plan reserved. `PrintReport.splitParagraphs` says it happened.
 
 Also: a heading is never the last thing on a page, unless the block after it needs a whole page by itself, in which case the
 heading sits alone on a page and the block takes the next (`PrintReport.isolatedHeadings` says so); a block that can neither fit nor split throws
@@ -73,6 +80,8 @@ What the renderer guarantees, each one tested:
 
 - **One PDF page per planned page**, each with the paper's media box (Letter, A4, A5, Tabloid, any size; portrait and
   landscape). Text is real, selectable text (`PDFKit` finds it) and Charts in a fixed page stay vector: no image XObjects.
+- **A paragraph longer than a page is split and every word of it is in the PDF, once, in order**, with "(continued)" at the top
+  of each later page of it.
 - **Every row of a 200 row table appears exactly once** across pages, with its header repeated on each page of it.
 - **A fixed page scales to fit, within the floor.** One that would need less throws `cannotFit`; nothing is truncated.
 - **Columns dropped are said twice:** in the `PrintReport`, and on the page, in a note after the table (turn off with

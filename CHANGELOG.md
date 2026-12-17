@@ -7,6 +7,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-17
+
+Two fixes found by the quality-gate-dashboard Stack Map export, adopter 1.
+
+### Fixed
+- `Paginator`: a table is no longer stripped of a column by rounding. The measurer stretches columns to the content width, so a
+  table that fits measured about 1e-13 over it, and `planTable` dropped Platforms on A4 landscape and A3 landscape while keeping
+  it on Letter landscape. A width within `Paginator.widthTolerance` (0.01 pt) of the content width now fits, for the reflow loop
+  and for the scale (which no longer reports a scale of 0.9999999999999 for a table that fits). A table half a point or more too
+  wide still drops columns.
+- A paragraph taller than a page, even at the floor scale, no longer throws `cannotFit`: it is split (below). A paragraph that
+  fits one page, or scales to fit within the floor, behaves exactly as before.
+
+### Added
+- Paragraph splitting. Chunks break at sentence ends (when the chunk fills at least half the room), then at word boundaries, and
+  inside a word only when one word is longer than a line. A chunk is never fewer than two lines, and never leaves fewer than two
+  behind. Nothing is lost, repeated or truncated. `cannotFit` still throws when not even one line (plus the marker) fits a page.
+  A heading before a split paragraph shares the page with its first chunk; the isolated-heading rule is unchanged.
+- `PrintPlacement.textRange: Range<Int>?` (Character offsets into the paragraph), `PrintPlacement.continuationMarkerHeight`,
+  `PrintPlacement.endsMidWord`, `PrintPlacement.continuesParagraph`, `PrintParagraphs.text(at:characters:)`,
+  `PaginationOptions.continuationMarkerHeight` (default 12 pt), `BlockReport.splitParagraphCount`,
+  `BlockReport.hardBrokenWordCount`, `PrintReport.splitParagraphs`, `PrintReport.blocksWithHardBrokenWords`. All additive; every
+  new field has a default.
+- Renderer: a later chunk of a split paragraph begins with a small italic "(continued)" in the band the plan reserved, so it
+  costs the page exactly what was planned. `SwiftUIPrintMeasuring` keys a one-paragraph block by its text, so two pieces of one
+  paragraph never share a cached height.
+- Tests: core 58 to 75 (column tolerance on every paper; 3,000 and 20,000 characters on A5, Letter and A3 reassembled exactly;
+  sentence and word boundaries; hard break; two-line minimum; seeded property over 150 documents), renderer 27 to 30 (a
+  3,000-character paragraph exported to A5: every word in order, page count equal to the report's, marker on every later page).
+  Mutation-checked: advancing the cut one character too far fails both suites.
+
+### Changed
+- The test that used a 2,000 pt paragraph to stand for "cannot fit" uses a callout (a paragraph can now be split).
+
 ## [0.9.0] - 2026-12-16
 
 First tagged release, pre-1.0: the API is complete and tested, and 1.0.0 waits for the quality-gate-dashboard Stack Map to
@@ -54,5 +88,6 @@ adopt it as adopter 1. Until 1.0.0 the public API may still change.
 - The three-step policy: reflow (columns drop by priority, reported), scale within a legibility floor (never above 1), paginate
   (tables split between rows with the header repeated; a heading is never last on a page; typed `cannotFit` and `tooManyPages`).
 
-[Unreleased]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/jpurnell/SwiftPrintKit/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jpurnell/SwiftPrintKit/releases/tag/v0.9.0

@@ -452,9 +452,10 @@ extension AllTests {
 
         @Test("A heading alone is still refused when the block cannot fit even alone on a page")
         func headingAloneStillRefusesImpossible() {
-            let measuring = FixedPrintMeasuring(elementHeights: ["p": [2000]])
+            // A callout is never split (a paragraph now is, so it no longer stands for "cannot fit").
+            let measuring = FixedPrintMeasuring(wholeSizes: ["p": PrintSize(width: 300, height: 2000)])
             let document = PrintDocument(title: "T", sections: [
-                PrintSection(id: "s", title: "Title", blocks: [.paragraphs(PrintParagraphs(id: "p", paragraphs: ["x"]))])])
+                PrintSection(id: "s", title: "Title", blocks: [.callout(PrintCallout(id: "p", text: "x"))])])
             let error = Fixtures.failure { try Fixtures.paginator(measuring).paginate(document, on: .usLetter) }
             guard case .cannotFit(let block, let scale) = error else {
                 Issue.record("expected cannotFit, got \(String(describing: error))")

@@ -120,7 +120,8 @@ extension AllTests {
             let measuring = FixedPrintMeasuring(elementHeights: ["p": [800]])
             let scaled = try Fixtures.paginator(measuring).paginate(SplitSupport.page("x"), on: .usLetter)
             #expect(scaled.report.splitParagraphs.isEmpty)
-            #expect(abs((scaled.report.blocks.first?.scale ?? 0) - 0.9) < 1e-9)
+            let scaledReport = try #require(scaled.report.blocks.first)
+            #expect(abs(scaledReport.scale - 0.9) < 1e-9)
         }
 
         @Test("Chunks break at sentence ends when a sentence end is in reach")
@@ -248,37 +249,40 @@ extension AllTests {
             let plan = try Fixtures.paginator(measuring).paginate(document, on: .usLetter)
             #expect(plan.report.isolatedHeadings.map(\.blockID) == ["b#title"])
             for (index, page) in plan.pages.enumerated() where index < plan.pages.count - 1 {
-                if page.placements.last?.kind == "heading" {
-                    #expect(plan.report.isolatedHeadings.map(\.blockID).contains(page.placements.last?.blockID ?? ""))
-                }
+                guard let last = page.placements.last, last.kind == "heading" else { continue }
+                #expect(plan.report.isolatedHeadings.map(\.blockID).contains(last.blockID))
             }
         }
 
         @Test("If not even one line fits a page, it still throws cannotFit")
-        func oneLineCannotFit() {
+        func oneLineCannotFit() throws {
             let tiny = PaperSize(width: 200, height: 100, margins: PageMargins(all: 45))  // 110 x 10 pt content
             var rng = SplitMix64(seed: 0x71)
             let error = Fixtures.failure {
                 try Fixtures.paginator().paginate(SplitSupport.page(SplitSupport.prose(characters: 2_000, &rng)), on: tiny)
             }
-            guard case .cannotFit = error else {
-                Issue.record("expected cannotFit, got \(String(describing: error))")
+            let failure = try #require(error)
+            guard case .cannotFit = failure else {
+                Issue.record("expected cannotFit, got \(failure)")
                 return
             }
+            #expect(failure != .emptyDocument)
         }
 
         @Test("A marker that leaves no room for a line is refused rather than looping")
-        func markerTooTall() {
+        func markerTooTall() throws {
             var rng = SplitMix64(seed: 0x72)
             let options = PaginationOptions(continuationMarkerHeight: 600)
             let error = Fixtures.failure {
                 try Fixtures.paginator(options: options).paginate(
                     SplitSupport.page(SplitSupport.prose(characters: 6_000, &rng)), on: PaperSize.a5.portrait())
             }
-            guard case .cannotFit = error else {
-                Issue.record("expected cannotFit, got \(String(describing: error))")
+            let failure = try #require(error)
+            guard case .cannotFit = failure else {
+                Issue.record("expected cannotFit, got \(failure)")
                 return
             }
+            #expect(failure != .emptyDocument)
         }
 
         @Test("Too many pages still throws tooManyPages for a very long paragraph")

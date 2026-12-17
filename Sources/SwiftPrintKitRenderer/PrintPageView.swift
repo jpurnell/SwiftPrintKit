@@ -113,8 +113,11 @@ struct PrintSliceView: View {
                 CalloutBlockView(callout: callout, style: style, width: contentWidth)
             case .paragraphs(let value):
                 VStack(alignment: .leading, spacing: 0) {
+                    if placement.continuationMarkerHeight > 0 {
+                        ContinuedMarkerView(style: style, width: contentWidth, height: placement.continuationMarkerHeight)
+                    }
                     ForEach(clamped(placement.elements, count: value.paragraphs.count), id: \.self) { index in
-                        ParagraphBlockView(text: value.paragraphs[index], style: style, width: contentWidth)
+                        ParagraphBlockView(text: Self.shown(value, index, placement), style: style, width: contentWidth)
                     }
                 }
             case .keyValues(let value):
@@ -158,6 +161,15 @@ struct PrintSliceView: View {
             return .heading(PrintHeading(id: placement.blockID, text: section.title, level: 1))
         }
         return section.blocks.indices.contains(blockIndex) ? section.blocks[blockIndex] : nil
+    }
+
+    /// The text of one paragraph as drawn: all of it, or a chunk of it without the white space it ends in (the paginator measured
+    /// the chunk without it, and a trailing space must not wrap onto a line of its own).
+    private static func shown(_ value: PrintParagraphs, _ index: Int, _ placement: PrintPlacement) -> String {
+        var text = value.text(at: index, characters: placement.textRange)
+        guard placement.textRange != nil else { return text }
+        while let last = text.last, last.isWhitespace { text.removeLast() }
+        return text
     }
 
     private func clamped(_ range: Range<Int>, count: Int) -> [Int] {

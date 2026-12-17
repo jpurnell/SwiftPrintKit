@@ -35,6 +35,9 @@ print(printed.pageCount, printed.report.blocksWithDroppedColumns.map(\.blockID))
   under the table says which, unless you turn it off), key-value pairs stack when it is narrow, and a fixed page scales to fit.
 - **Scale is last and bounded.** Nothing is drawn below the legibility floor; what cannot fit throws
   `PrintError.cannotFit` instead of being shrunk or truncated.
+- **A paragraph too long for a page is continued, not cut.** The paginator splits it into chunks (see `PrintPlacement.textRange`);
+  the renderer draws each later chunk under a small italic "(continued)" in the band the plan reserved
+  (`PaginationOptions.continuationMarkerHeight`), so a continued page is exactly as tall as planned.
 - **Status is a word.** A callout prints "Note", "Warning" or "Problem" beside its text; colour is never the only signal.
 - **Always light.** A page is drawn on paper white in the light appearance, and text over a fill uses
   `PrintColor.readableText(preferring:on:)`, so it passes 4.5 to 1 whatever inks you choose.

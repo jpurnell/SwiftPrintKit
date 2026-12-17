@@ -51,6 +51,9 @@ private struct ListKey: Hashable {
     var id: String
     var count: Int
     var width: Double
+    /// The text of a single-paragraph block, so two pieces of one paragraph (the chunks of a split paragraph are measured under
+    /// one identifier) never share an entry; empty for every other block, which an identifier already names.
+    var content: String = ""
 }
 
 /// A `PrintMeasuring` that asks SwiftUI how big each block is.
@@ -136,7 +139,10 @@ public final class SwiftUIPrintMeasuring: PrintMeasuring {
             return PrintSize(width: width, height: sizes(of: views, width: width).first.map { Double($0.height) } ?? 0)
         case .paragraphs(let value):
             return measureList(
-                ListKey(id: value.id, count: value.paragraphs.count, width: width), part: part, width: width
+                ListKey(
+                    id: value.id, count: value.paragraphs.count, width: width,
+                    content: value.paragraphs.count == 1 ? value.paragraphs[0] : ""),
+                part: part, width: width
             ) {
                 value.paragraphs.map { AnyView(ParagraphBlockView(text: $0, style: style, width: width)) }
             }

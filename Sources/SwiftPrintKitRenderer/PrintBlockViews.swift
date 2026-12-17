@@ -42,6 +42,25 @@ struct ParagraphBlockView: View {
     }
 }
 
+/// The marker above a later chunk of a paragraph that did not fit one page: a small, muted, italic "(continued)" in a band of
+/// the height the paginator reserved for it (``PaginationOptions/continuationMarkerHeight``), so it costs the page exactly what
+/// the plan said.
+struct ContinuedMarkerView: View {
+    let style: PrintStyle
+    let width: Double
+    let height: Double
+
+    var body: some View {
+        Text("(continued)")
+            .font(style.font(style.captionSize))
+            .italic()
+            .foregroundStyle(style.ink.text(on: style.ink.paper).color.opacity(0.7))
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .frame(width: width, height: height, alignment: .leading)
+    }
+}
+
 struct CalloutBlockView: View {
     let callout: PrintCallout
     let style: PrintStyle

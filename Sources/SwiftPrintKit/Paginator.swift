@@ -60,7 +60,10 @@ public struct PaginationOptions: Sendable, Hashable {
 /// 2. **Scale.** A block still too wide, or an unsplittable block still too tall, is scaled uniformly: never above 1, never
 ///    below the floor (``PaginationOptions/minimumTypeSize`` over the block's nominal type size).
 /// 3. **Paginate.** A block that is too long flows: tables split only between rows, with the header repeated; prose between
-///    paragraphs; key-value lists between pairs; a fixed page along its declared segments.
+///    paragraphs; key-value lists between pairs; a fixed page along its declared segments. A paragraph too tall for a page even
+///    at the floor scale is split into chunks, at sentence ends first, then word boundaries, then (only for a word longer than a
+///    line) inside the word, never leaving a lone line at either end of a chunk; each later chunk reserves
+///    ``PaginationOptions/continuationMarkerHeight`` for the renderer's "(continued)". See ``PrintPlacement/textRange``.
 ///
 /// Nothing is truncated or dropped silently. What cannot be done throws a ``PrintError``; what was done is in the
 /// ``PrintReport``. A heading is never the last thing on a page, with one exception: when a heading and the block after it
@@ -127,6 +130,13 @@ struct PlannedBlock {
     /// The scaled height of each element.
     var elements: [Double]
     var startsNewPage: Bool
+    /// Paragraphs too long for any page: element index to text. Their entry in `elements` is the smallest chunk (two lines);
+    /// the real chunks are cut when the block is placed, because their size depends on the room left on the page.
+    var splitText: [Int: String] = [:]
+    /// The width the block is laid out in, for measuring the chunks.
+    var layoutWidth: Double = 0
+    /// The height of one line of the block's prose, unscaled; 0 when the block has no split paragraph.
+    var lineHeight: Double = 0
 
     var isHeading: Bool { kind == "heading" }
     /// The smallest slice that may be placed: the header and the first element.
@@ -167,7 +177,7 @@ extension Paginator {
         case .heading, .callout:
             return try planUnit(block, base: base, paper: paper, label: label, nominal: options.nominalTypeSize)
         case .paragraphs(let value):
-            return try planFlow(block, count: value.paragraphs.count, base: base, paper: paper, label: label)
+            return try planParagraphs(value, block: block, base: base, paper: paper, label: label)
         case .keyValues(let value):
             return try planFlow(block, count: value.pairs.count, base: base, paper: paper, label: label)
         case .fixedPage(let page):
@@ -177,7 +187,7 @@ extension Paginator {
 
     /// The scale that fits a width into the content width, never above 1.
     private func widthRatio(_ width: Double, in available: Double) -> Double {
-        guard width > available, width > 0 else { return 1 }
+        guard width > available + Self.widthTolerance, width > 0 else { return 1 }
         return available / width
     }
 
@@ -197,7 +207,7 @@ extension Paginator {
         var dropped: [String] = []
         var reduced = Self.reduce(table, to: visible)
         var size = measuring.measure(.table(reduced), part: .whole, width: paper.contentWidth)
-        while size.width > paper.contentWidth, let victim = Self.nextDrop(in: visible, of: table) {
+        while size.width > paper.contentWidth + Self.widthTolerance, let victim = Self.nextDrop(in: visible, of: table) {
             visible.removeAll { $0 == victim }
             dropped.append(table.columns[victim].title)
             reduced = Self.reduce(table, to: visible)
@@ -277,6 +287,50 @@ extension Paginator {
         return planned
     }
 
+    /// Prose. Paragraphs flow between pages like any flow block; a paragraph too tall for a page even at the floor scale is not
+    /// refused but marked to be split into chunks when it is placed.
+    private func planParagraphs(
+        _ value: PrintParagraphs, block: PrintBlock, base: PlannedBlock, paper: PaperSize, label: String
+    ) throws -> PlannedBlock {
+        let count = value.paragraphs.count
+        guard count > 0 else { return base }
+        let floor = try options.floorScale(nominal: options.nominalTypeSize)
+        let whole = measuring.measure(block, part: .whole, width: paper.contentWidth)
+        let heights = (0..<count).map { measuring.measure(block, part: .element($0), width: paper.contentWidth).height }
+        let widthScale = widthRatio(whole.width, in: paper.contentWidth)
+        let tooTall = heights.indices.filter {
+            min(widthScale, heightRatio(heights[$0], in: paper.contentHeight)) < floor - Self.epsilon
+        }
+        guard !tooTall.isEmpty else {
+            return try planFlow(block, count: count, base: base, paper: paper, label: label)
+        }
+        // A paragraph is split, not shrunk, so the width must still fit at the floor, and one line (and the marker that
+        // heads a later chunk) must fit a page.
+        guard widthScale >= floor - Self.epsilon else { throw PrintError.cannotFit(block: label, minimumScale: widthScale) }
+        let line = measuring.measure(Self.probe(for: value.id, text: "x"), part: .element(0), width: paper.contentWidth).height
+        let needed = line + options.continuationMarkerHeight
+        guard line > 0, needed <= paper.contentHeight + Self.epsilon else {
+            throw PrintError.cannotFit(block: label, minimumScale: paper.contentHeight / max(needed, Self.epsilon))
+        }
+        let rest = heights.indices.filter { !tooTall.contains($0) }.map { heights[$0] }
+        let scale = min(widthScale, heightRatio(rest.max() ?? 0, in: paper.contentHeight))
+        guard scale >= floor - Self.epsilon else { throw PrintError.cannotFit(block: label, minimumScale: scale) }
+        var planned = base
+        planned.scale = scale
+        planned.layoutWidth = paper.contentWidth
+        planned.lineHeight = line
+        planned.elements = heights.indices.map { index in
+            tooTall.contains(index) ? min(2 * line, paper.contentHeight / scale) * scale : heights[index] * scale
+        }
+        for index in tooTall { planned.splitText[index] = value.paragraphs[index] }
+        return planned
+    }
+
+    /// A one-paragraph block, for measuring a piece of a paragraph.
+    static func probe(for id: String, text: String) -> PrintBlock {
+        .paragraphs(PrintParagraphs(id: "\(id)#chunk", paragraphs: [text]))
+    }
+
     private func planFixedPage(
         _ page: PrintFixedPage, block: PrintBlock, base: PlannedBlock, paper: PaperSize, label: String
     ) throws -> PlannedBlock {
@@ -313,6 +367,15 @@ extension Paginator {
 
     /// Tolerance for comparing scales and heights computed by division.
     static let epsilon = 1e-9
+
+    /// How far a measured width may exceed the content width and still count as fitting, in points: a hundredth of a point
+    /// (about 0.0035 mm, far below anything a printer resolves).
+    ///
+    /// A measurer that stretches columns to the content width returns a width that differs from it only by floating point
+    /// rounding (on the order of 1e-13 at page sizes), and a comparison without a tolerance read that as an overflow and
+    /// dropped a column that fit. The tolerance is absolute, not relative: it is orders of magnitude above rounding at any
+    /// paper a document will meet, and orders below the half point at which a table really is wider than its page.
+    static let widthTolerance = 0.01
 }
 
 // MARK: - Placement: paginate
@@ -417,11 +480,19 @@ extension Paginator {
             let available = layout.available
             var height = block.header
             var count = 0
-            while next + count < block.elements.count, height + block.elements[next + count] <= available + Self.epsilon {
+            while next + count < block.elements.count, block.splitText[next + count] == nil,
+                height + block.elements[next + count] <= available + Self.epsilon
+            {
                 height += block.elements[next + count]
                 count += 1
             }
             let headerOnly = block.elements.isEmpty && block.hasHeader && block.header <= available + Self.epsilon
+            if count == 0, let text = block.splitText[next] {
+                try placeChunks(of: text, element: next, in: block, continuation: continuation, layout: &layout)
+                next += 1
+                continuation = true
+                continue
+            }
             if count == 0, !headerOnly, !block.elements.isEmpty {
                 guard !layout.isEmpty else {
                     throw PrintError.cannotFit(block: "\(block.kind) '\(block.id)'", minimumScale: layout.contentHeight / max(block.minimumChunk, Self.epsilon))
@@ -446,6 +517,41 @@ extension Paginator {
         } while next < block.elements.count
     }
 
+    /// Places one paragraph that is too long for a page, chunk by chunk: each chunk takes what the current page has left, and a
+    /// chunk that is not the last ends its page.
+    private func placeChunks(
+        of text: String, element: Int, in block: PlannedBlock, continuation: Bool, layout: inout PageLayout
+    ) throws {
+        let width = block.layoutWidth
+        let id = block.id
+        let measuring = self.measuring
+        let chunker = ParagraphChunker(text: text, minimumHeight: 2 * block.lineHeight) { piece in
+            measuring.measure(Self.probe(for: id, text: piece), part: .element(0), width: width).height
+        }
+        var start = 0
+        while start < chunker.count {
+            let marker = start > 0 ? options.continuationMarkerHeight : 0
+            let budget = (layout.available - marker) / block.scale
+            guard let chunk = chunker.chunk(from: start, budget: budget, allowShort: layout.isEmpty) else {
+                guard !layout.isEmpty else {
+                    throw PrintError.cannotFit(
+                        block: "\(block.kind) '\(block.id)'",
+                        minimumScale: layout.contentHeight / max(block.lineHeight + marker, Self.epsilon))
+                }
+                layout.newPage()
+                continue
+            }
+            let height = chunker.height(start, chunk.end) * block.scale + marker
+            try layout.add(PrintPlacement(
+                sectionIndex: block.sectionIndex, blockIndex: block.blockIndex, blockID: block.id, kind: block.kind,
+                elements: element..<(element + 1), includesHeader: false, isContinuation: continuation || start > 0,
+                scale: block.scale, visibleColumns: [], y: 0, height: height, textRange: start..<chunk.end,
+                continuationMarkerHeight: marker, endsMidWord: chunk.endsMidWord))
+            start = chunk.end
+            if start < chunker.count { layout.newPage() }
+        }
+    }
+
     fileprivate func report(
         _ planned: [PlannedBlock], pages: [PrintPage], paper: PaperSize, isolated: Set<Int>
     ) -> PrintReport {
@@ -453,9 +559,13 @@ extension Paginator {
             let numbers = pages.filter { page in
                 page.placements.contains { $0.sectionIndex == block.sectionIndex && $0.blockIndex == block.blockIndex }
             }.map(\.number)
+            let pieces = pages.flatMap(\.placements).filter {
+                $0.sectionIndex == block.sectionIndex && $0.blockIndex == block.blockIndex && $0.textRange != nil
+            }
             return BlockReport(
                 blockID: block.id, kind: block.kind, scale: block.scale, droppedColumns: block.droppedColumns, pages: numbers,
-                isolatedHeading: isolated.contains(index))
+                isolatedHeading: isolated.contains(index), splitParagraphCount: Set(pieces.flatMap { $0.elements }).count,
+                hardBrokenWordCount: pieces.filter(\.endsMidWord).count)
         }
         return PrintReport(paper: paper, pageCount: pages.count, blocks: blocks)
     }
