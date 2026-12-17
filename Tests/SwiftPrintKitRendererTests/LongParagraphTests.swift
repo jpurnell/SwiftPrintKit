@@ -87,6 +87,26 @@ extension RendererTests {
             for token in tokens { #expect(read.occurrences(of: token) == 1, "\(token) on \(Samples.label(paper))") }
         }
 
+        /// The page boundaries the real measurer gave these fixtures in v0.9.1 (upper bound of each chunk's text range), recorded
+        /// before the planner was made cheaper: a faster planner must cut the text in the same places.
+        @Test("The real measurer cuts the 3,000 and 20,000 character fixtures where v0.9.1 did",
+              arguments: [
+                (3_000, UInt64(0xA5_3000), PaperSize.a5, [1969, 3006]),
+                (20_000, UInt64(0x20_000), PaperSize.a5, [2024, 3987, 5970, 7949, 9870, 11804, 13762, 15700, 17658, 19575, 20002]),
+                (20_000, UInt64(0x20_000), PaperSize.usLetter, [4442, 8757, 13134, 17512, 20002]),
+                (20_000, UInt64(0x20_000), PaperSize.a3.landscape(), [10009, 19582, 20002]),
+              ])
+        func boundariesMatchV091(length: Int, seed: UInt64, paper: PaperSize, ends: [Int]) throws {
+            var style = PrintStyle.standard
+            style.showsPageFurniture = false
+            let (text, _) = Self.prose(characters: length, seed: seed)
+            let document = Samples.bare(.paragraphs(PrintParagraphs(id: "p", paragraphs: [text])))
+            let plan = try Paginator(
+                measuring: SwiftUIPrintMeasuring(style: style), options: PaginationOptions(nominalTypeSize: style.bodySize)
+            ).paginate(document, on: paper)
+            #expect(plan.pages.flatMap(\.placements).map { $0.textRange?.upperBound ?? -1 } == ends)
+        }
+
         @Test("Text stays inside the content area on a split paragraph")
         func staysInside() throws {
             let (text, _) = Self.prose(characters: 6_000, seed: 0x1_5100)
