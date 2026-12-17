@@ -23,9 +23,18 @@ let package = Package(
             name: "SwiftPrintKitRenderer",
             targets: ["SwiftPrintKitRenderer"]
         ),
+        // The adapter from DesignTokens' print tokens to the kit's `PrintMetrics`, `PrintPalette` and (on Apple platforms) `PrintStyle`.
+        // The only product that links DesignTokens; the core and the renderer stay free of it. Foundation only except for the one
+        // `PrintStyle` initializer, which is behind `canImport(SwiftUI)`.
+        .library(
+            name: "SwiftPrintKitDesignTokens",
+            targets: ["SwiftPrintKitDesignTokens"]
+        ),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.4.3"),
+        // The adapter target only: print tokens (paper inks, a type scale in points, rules, grids per paper class) arrived in 1.2.0.
+        .package(url: "https://github.com/jpurnell/DesignTokens.git", from: "1.2.0"),
         // Test targets only: the one place random generators come from (SplitMix64), so every stochastic test reproduces from
         // its seed. Neither product depends on it.
         .package(url: "https://github.com/jpurnell/SwiftDeterminism.git", from: "1.4.0"),
@@ -47,11 +56,35 @@ let package = Package(
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ]
         ),
+        // The kit's side of the design system: reads `PrintTokens` and fills in the kit's plain values. Direction: kit -> DesignTokens.
+        .target(
+            name: "SwiftPrintKitDesignTokens",
+            dependencies: [
+                "SwiftPrintKit",
+                "SwiftPrintKitRenderer",
+                .product(name: "DesignTokens", package: "DesignTokens"),
+            ],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ]
+        ),
         .testTarget(
             name: "SwiftPrintKitTests",
             dependencies: [
                 "SwiftPrintKit",
                 .product(name: "SwiftDeterminism", package: "SwiftDeterminism"),
+            ],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ]
+        ),
+        .testTarget(
+            name: "SwiftPrintKitDesignTokensTests",
+            dependencies: [
+                "SwiftPrintKit",
+                "SwiftPrintKitRenderer",
+                "SwiftPrintKitDesignTokens",
+                .product(name: "DesignTokens", package: "DesignTokens"),
             ],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
