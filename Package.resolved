@@ -1,6 +1,15 @@
 {
-  "originHash" : "3b6e3a3cbf12cb4c4dd12c493f6b666f521977597b3dcbcf8f443ab725230c97",
+  "originHash" : "ed9c06afc4cd9c4ff721ea4dc79da29d06fa12b27f2412e7c5b422debbe0fac2",
   "pins" : [
+    {
+      "identity" : "designtokens",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jpurnell/DesignTokens.git",
+      "state" : {
+        "revision" : "1d6259c5493490860a87e469a5cdc0c860e4780e",
+        "version" : "1.2.0"
+      }
+    },
     {
       "identity" : "swift-docc-plugin",
       "kind" : "remoteSourceControl",
