@@ -412,6 +412,7 @@ extension AllTests {
             let plan = try Fixtures.paginator(measuring).paginate(document, on: .usLetter)
             #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["h"], ["p"]])
             #expect(plan.pages[1].placements[0].scale == 1)
+            #expect(plan.report.isolatedHeadings.map(\.blockID) == ["h"])
         }
 
         @Test("A titled section whose first block is a full-page fixed page: heading on its own page, the page whole on the next")
@@ -423,17 +424,30 @@ extension AllTests {
             #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["s#title"], ["f"]])
             #expect(plan.pages[1].placements[0].scale == 1)
             #expect(plan.report.pageCount == 2)
+            #expect(plan.report.isolatedHeadings.map(\.blockID) == ["s#title"])
+            #expect(plan.report.blocks.first { $0.blockID == "f" }?.pages == [2])
         }
 
-        @Test("A table whose heading, header and first row cannot share a page puts the heading alone, then the whole table")
+        @Test("A heading that can share a page with its block is not reported as isolated")
+        func headingNotIsolated() throws {
+            let plan = try Fixtures.paginator().paginate(
+                PrintDocument(title: "T", sections: [PrintSection(id: "s", title: "Title", blocks: [Fixtures.table("t", rows: 3)])]),
+                on: .usLetter)
+            #expect(plan.report.isolatedHeadings.isEmpty)
+            #expect(plan.pages.count == 1)
+        }
+
+        @Test("A table whose heading, header and first row cannot share a page puts the heading alone, then the table from its first row")
         func tableFirstRowTooTall() throws {
             // Header 20 + row 690 = 710 fits alone; with the heading 24 + 8 it is 742 > 720.
+            // The second row (18) then no longer shares the page: 710 + 8 + 18 = 736 > 720.
             let measuring = FixedPrintMeasuring(elementHeights: ["t": [690, 18]])
             let document = PrintDocument(title: "T", sections: [
                 PrintSection(id: "s", title: "Title", blocks: [Fixtures.table("t", rows: 2)])])
             let plan = try Fixtures.paginator(measuring).paginate(document, on: .usLetter)
-            #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["s#title"], ["t"]])
+            #expect(plan.pages.map { $0.placements.map(\.blockID) } == [["s#title"], ["t"], ["t"]])
             #expect(plan.pages[1].placements[0].elements == 0..<1)
+            #expect(plan.report.isolatedHeadings.map(\.blockID) == ["s#title"])
         }
 
         @Test("A heading alone is still refused when the block cannot fit even alone on a page")
@@ -442,10 +456,12 @@ extension AllTests {
             let document = PrintDocument(title: "T", sections: [
                 PrintSection(id: "s", title: "Title", blocks: [.paragraphs(PrintParagraphs(id: "p", paragraphs: ["x"]))])])
             let error = Fixtures.failure { try Fixtures.paginator(measuring).paginate(document, on: .usLetter) }
-            guard case .cannotFit = error else {
+            guard case .cannotFit(let block, let scale) = error else {
                 Issue.record("expected cannotFit, got \(String(describing: error))")
                 return
             }
+            #expect(block.contains("p"))
+            #expect(scale < 1)
         }
 
         @Test("A heading with nothing after it is placed (there is nothing to keep it with)")
@@ -612,9 +628,12 @@ extension AllTests {
             }
             // 3. Scale is in [floor, 1].
             for placement in all { #expect(placement.scale <= 1 && placement.scale >= Fixtures.floorScale - 1e-9, "\(label)") }
-            // 4. A heading is never last on a page, unless it is the last thing in the document.
+            // 4. A heading is never last on a page, unless it is the last thing in the document or the report says it had to
+            // stand alone because the block after it needs a whole page.
+            let isolated = Set(plan.report.isolatedHeadings.map(\.blockID))
             for (index, page) in plan.pages.enumerated() where index < plan.pages.count - 1 {
-                #expect(page.placements.last?.kind != "heading", "\(label) page \(page.number) ends in a heading")
+                guard let last = page.placements.last, last.kind == "heading" else { continue }
+                #expect(isolated.contains(last.blockID), "\(label) page \(page.number) ends in a heading")
             }
             // 5. Page numbers are consecutive and the report agrees with the plan.
             #expect(plan.pages.map(\.number) == Array(1...plan.pages.count), "\(label)")

@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- `Paginator`: a heading is still never the last thing on a page when its block can share a page with it. When the heading and
+  the block after it cannot share any page (a titled section whose first block needs a whole page, or a table whose heading,
+  header and first row cannot fit together), the heading now sits alone on a page and the block takes the next, instead of
+  throwing `cannotFit`. A block that cannot fit even alone still throws. Reported in the new `BlockReport.isolatedHeading` and
+  `PrintReport.isolatedHeadings`. Nothing is truncated or shrunk below the floor.
+
 ### Added (renderer)
 - `SwiftPrintKitRenderer`, a second product (SwiftUI; macOS 14, iOS 17, visionOS 1; an empty module on Linux):
   - `PDFExporter`: a `PrintDocument` and a `PaperSize` to PDF `Data`, in memory, one page per planned page, returning a

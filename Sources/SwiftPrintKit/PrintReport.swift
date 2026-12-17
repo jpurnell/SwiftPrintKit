@@ -49,6 +49,9 @@ public struct BlockReport: Sendable, Hashable {
     public var droppedColumns: [String]
     /// The page numbers the block appears on, ascending.
     public var pages: [Int]
+    /// Whether this heading sits alone on its page because the block after it needs a whole page. Always `false` for
+    /// anything but a heading.
+    public var isolatedHeading: Bool = false
 }
 
 /// What the paginator did, so nothing is dropped, shrunk or split without being said.
@@ -64,6 +67,8 @@ public struct PrintReport: Sendable, Hashable {
     public var scaledBlocks: [BlockReport] { blocks.filter { $0.scale < 1 } }
     /// The blocks that lost columns.
     public var blocksWithDroppedColumns: [BlockReport] { blocks.filter { !$0.droppedColumns.isEmpty } }
+    /// The headings that sit alone on a page because the block they introduce needs a page of its own.
+    public var isolatedHeadings: [BlockReport] { blocks.filter(\.isolatedHeading) }
     /// The blocks that appear on more than one page.
     public var splitBlocks: [BlockReport] { blocks.filter { $0.pages.count > 1 } }
 }

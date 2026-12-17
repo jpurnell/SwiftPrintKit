@@ -106,6 +106,21 @@ extension RendererTests {
 
     @MainActor @Suite("Scaling, columns and refusal")
     struct FitTests {
+        @Test("A full-page SwiftUI fixed page under a titled section exports: the heading alone, the page whole on the next")
+        func fullPageUnderHeading() throws {
+            let word = Samples.token(11)
+            // Letter content is 540 x 720: the page fills it, so it cannot share with the section heading.
+            let page = Samples.fixedPage(id: "full", width: 540, height: 720, word: word)
+            let printed = try PDFExporter().export(Samples.document(.fixedPage(page)), paper: .usLetter)
+            let read = try ReadBack(printed.data)
+            #expect(read.pageCount == 2)
+            #expect(printed.report.isolatedHeadings.count == 1)
+            #expect(read.occurrences(of: word) == 1)
+            #expect(try read.page(0).string?.contains("Packages") == true)
+            #expect(try read.page(1).string?.contains(word) == true)
+            #expect(report(printed, block: "full")?.scale == 1)
+        }
+
         @Test("A fixed page too tall for the page is scaled within the floor, reported, and not truncated")
         func scalesWithinFloor() throws {
             // Letter content is 540 x 720; 500 x 900 needs 0.8, above the 8/11 floor.

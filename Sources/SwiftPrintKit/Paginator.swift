@@ -54,7 +54,9 @@ public struct PaginationOptions: Sendable, Hashable {
 ///    paragraphs; key-value lists between pairs; a fixed page along its declared segments.
 ///
 /// Nothing is truncated or dropped silently. What cannot be done throws a ``PrintError``; what was done is in the
-/// ``PrintReport``. A heading is never the last thing on a page.
+/// ``PrintReport``. A heading is never the last thing on a page, with one exception: when a heading and the block after it
+/// cannot share any page (the block needs a whole page by itself), the heading sits alone on a page and the block takes the
+/// next. That is reported in ``PrintReport/isolatedHeadings``; a block that cannot fit even alone still throws.
 ///
 /// ```swift
 /// let note = PrintCallout(id: "note", text: "Quarterly figures.")
@@ -93,9 +95,9 @@ public struct Paginator: Sendable {
         let planned = try plan(document, paper: paper)
         guard !planned.isEmpty else { throw PrintError.emptyDocument }
         var layout = PageLayout(contentHeight: paper.contentHeight, spacing: options.blockSpacing, limit: options.pageLimit)
-        try place(planned, into: &layout)
+        let isolated = try place(planned, into: &layout)
         let pages = layout.finish()
-        return PrintPlan(pages: pages, report: report(planned, pages: pages, paper: paper))
+        return PrintPlan(pages: pages, report: report(planned, pages: pages, paper: paper, isolated: isolated))
     }
 }
 
@@ -350,17 +352,32 @@ struct PageLayout {
 }
 
 extension Paginator {
-    private func place(_ planned: [PlannedBlock], into layout: inout PageLayout) throws {
+    /// Places every block. Returns the indices of headings that had to sit alone on a page.
+    private func place(_ planned: [PlannedBlock], into layout: inout PageLayout) throws -> Set<Int> {
+        var isolated = Set<Int>()
+        var breakBeforeNext = false
         for (index, block) in planned.enumerated() {
             if block.isEmpty { continue }
             if block.startsNewPage { layout.newPage() }
-            if block.isHeading { try keepHeadingWithNext(at: index, of: planned, layout: &layout) }
+            if block.isHeading {
+                if try keepHeadingWithNext(at: index, of: planned, layout: &layout) {
+                    isolated.insert(index)
+                    breakBeforeNext = true
+                }
+            } else if breakBeforeNext {
+                layout.newPage()
+                breakBeforeNext = false
+            }
             try placeFlow(block, into: &layout)
         }
+        return isolated
     }
 
     /// Makes room for a run of headings and the first piece of whatever follows them, or starts a fresh page.
-    private func keepHeadingWithNext(at index: Int, of planned: [PlannedBlock], layout: inout PageLayout) throws {
+    ///
+    /// - Returns: `true` when the headings and the next block cannot share any page, so the headings are placed alone and
+    ///   the block must start the following page. Throws only when the headings themselves exceed a page.
+    private func keepHeadingWithNext(at index: Int, of planned: [PlannedBlock], layout: inout PageLayout) throws -> Bool {
         var need = 0.0
         var cursor = index
         // The run of headings starting here, then the first non-empty block after them.
@@ -368,12 +385,19 @@ extension Paginator {
             if !planned[cursor].isEmpty { need += (need > 0 ? layout.spacing : 0) + planned[cursor].minimumChunk }
             cursor += 1
         }
+        let headingsOnly = need
         if cursor < planned.count, !planned[cursor].startsNewPage { need += layout.spacing + planned[cursor].minimumChunk }
         if need > layout.contentHeight + Self.epsilon {
-            let required = layout.contentHeight / need
-            throw PrintError.cannotFit(block: "heading '\(planned[index].id)' with the block after it", minimumScale: required)
+            // The block needs a page of its own. The headings may stand alone, but only if they fit a page themselves.
+            if headingsOnly > layout.contentHeight + Self.epsilon {
+                let required = layout.contentHeight / headingsOnly
+                throw PrintError.cannotFit(block: "heading '\(planned[index].id)'", minimumScale: required)
+            }
+            if headingsOnly > layout.available + Self.epsilon { layout.newPage() }
+            return true
         }
         if need > layout.available + Self.epsilon { layout.newPage() }
+        return false
     }
 
     /// Places one block, slice by slice, starting a new page whenever nothing more fits.
@@ -413,13 +437,16 @@ extension Paginator {
         } while next < block.elements.count
     }
 
-    fileprivate func report(_ planned: [PlannedBlock], pages: [PrintPage], paper: PaperSize) -> PrintReport {
-        let blocks = planned.map { block -> BlockReport in
+    fileprivate func report(
+        _ planned: [PlannedBlock], pages: [PrintPage], paper: PaperSize, isolated: Set<Int>
+    ) -> PrintReport {
+        let blocks = planned.enumerated().map { index, block -> BlockReport in
             let numbers = pages.filter { page in
                 page.placements.contains { $0.sectionIndex == block.sectionIndex && $0.blockIndex == block.blockIndex }
             }.map(\.number)
             return BlockReport(
-                blockID: block.id, kind: block.kind, scale: block.scale, droppedColumns: block.droppedColumns, pages: numbers)
+                blockID: block.id, kind: block.kind, scale: block.scale, droppedColumns: block.droppedColumns, pages: numbers,
+                isolatedHeading: isolated.contains(index))
         }
         return PrintReport(paper: paper, pageCount: pages.count, blocks: blocks)
     }

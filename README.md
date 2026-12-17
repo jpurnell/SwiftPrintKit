@@ -25,7 +25,8 @@ For every block, in this order:
 3. **Paginate.** What is too long flows. Tables split only between rows, with the header repeated on every page; prose between
    paragraphs; key-value lists between pairs; a fixed page only along the segments it declares.
 
-Also: a heading is never the last thing on a page; a block that can neither fit nor split throws
+Also: a heading is never the last thing on a page, unless the block after it needs a whole page by itself, in which case the
+heading sits alone on a page and the block takes the next (`PrintReport.isolatedHeadings` says so); a block that can neither fit nor split throws
 `PrintError.cannotFit(block:minimumScale:)`; the page ceiling (default 60) throws `PrintError.tooManyPages(limit:)`. Nothing
 is truncated or dropped silently, and a failure is a typed error, never an empty file.
 
